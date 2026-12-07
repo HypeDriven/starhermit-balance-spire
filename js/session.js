@@ -35,7 +35,9 @@
     return {
       v: 1, stars: 0, journeyStars: {}, tutorialDone: false,
       dailies: {}, bestScore: 0, bestHeight: 0, perfectsTotal: 0,
-      achievements: {}, themeUnlocksSeen: []
+      achievements: {}, themeUnlocksSeen: [],
+      cityRecord: null, cityFootprint: null, chaseRecord: null, dailyErrands: {},
+      weekendStone: false, material: { id: 'limestone', at: 0 }
     };
   }
 
@@ -78,11 +80,55 @@
     settings.graphics = legacy ? { preset: legacy } : {};
   }
   delete settings.quality;
-  var progress = load(PROGRESS_KEY, defaultProgress);
+  var progress = Object.assign(defaultProgress(), load(PROGRESS_KEY, defaultProgress));
   if (!progress.achievements) progress = defaultProgress();
 
   function saveSettings() { save(SETTINGS_KEY, settings); emit('settings', settings); }
   function saveProgress() { save(PROGRESS_KEY, progress); emit('progress', progress); }
+
+  function materialUnlocked(item) {
+    return item.event ? progress.weekendStone : progress.perfectsTotal >= item.perfects;
+  }
+  function chooseMaterial(id) {
+    var item = Content.MATERIALS.find(function (m) { return m.id === id; });
+    if (!item || !materialUnlocked(item)) return false;
+    if (progress.material.id !== id) {
+      progress.material = { id: id, at: Date.now() };
+      saveProgress();
+    }
+    return true;
+  }
+
+  function betterRecord(a, b) {
+    if (!a || !b) return a || b;
+    return a.height > b.height || a.height === b.height && a.score >= b.score ? a : b;
+  }
+  function newerChoice(a, b) {
+    if (!a || !b) return a || b;
+    return a.at >= b.at ? a : b;
+  }
+  function keepTower(current, s) {
+    if (current && (current.height > s.placed || current.height === s.placed && current.score >= s.score.total)) return current;
+    return { height: s.placed, score: s.score.total, slabs: s.slabs.slice() };
+  }
+
+  function finishVariants(s, cfg) {
+    if (round.mode === 'city' && cfg.id === Content.CITY.id && s.placed) {
+      var top = Rules.topSlab(s);
+      progress.cityRecord = keepTower(progress.cityRecord, s);
+      progress.cityFootprint = { w: top.w, d: top.d, at: Date.now() };
+    }
+    if (round.mode === 'score' && s.placed) progress.chaseRecord = keepTower(progress.chaseRecord, s);
+    if (round.mode === 'daily' && cfg.date) {
+      var day = progress.dailyErrands[cfg.date] || {};
+      progress.dailyErrands[cfg.date] = {
+        height: Math.max(day.height || 0, Math.min(Content.ERRANDS[0].target, s.placed)),
+        streak: Math.max(day.streak || 0, Math.min(Content.ERRANDS[1].target, s.bestStreak)),
+        finish: s.terminal.won && s.events.some(function (event) { return event.type === 'place' && event.perfect; }) ? 1 : day.finish || 0
+      };
+    }
+    if (round.mode === 'event' && s.terminal.won && s.misses === 0) progress.weekendStone = true;
+  }
 
   // ---------- round runner ----------
   var round = null;
@@ -212,7 +258,8 @@
     if (!round) return;
     if (round.phase === 'countdown') {
       if (round.countdownStart == null) return; // startCountdown not called yet
-      var left = Math.ceil(3 - (clock() - round.countdownStart) / 750);
+      var beats = round.countdownBeats || 3;
+      var left = Math.ceil(beats - (clock() - round.countdownStart) / 750);
       if (left !== round.countdownLeft) {
         round.countdownLeft = left;
         emit('countdown', left);
@@ -231,11 +278,20 @@
     }
   }
 
-  function startCountdown() {
+  function startCountdown(fast) {
     round.countdownStart = clock();
-    round.countdownLeft = 3;
+    round.countdownBeats = fast ? 1 : 3;
+    round.countdownLeft = round.countdownBeats;
     round.phase = 'countdown';
     emit('phase', 'countdown');
+  }
+
+  function skipCountdown() {
+    if (!round || round.phase !== 'countdown') return false;
+    if (round.countdownStart != null && clock() - round.countdownStart < 250) return false;
+    round.countdownLeft = 0;
+    beginActive();
+    return true;
   }
 
   function trackLesson(events) {
@@ -272,6 +328,8 @@
     if (round.mode === 'daily' && s.terminal.won && cfg.date) {
       progress.dailies[cfg.date] = Math.max(s.score.total, progress.dailies[cfg.date] || 0);
     }
+    var materialWasEarned = progress.weekendStone;
+    finishVariants(s, cfg);
     progress.perfectsTotal += s.perfects;
     if (s.score.total > progress.bestScore) progress.bestScore = s.score.total;
     if (Rules.height(s) > progress.bestHeight) progress.bestHeight = Rules.height(s);
@@ -279,7 +337,8 @@
     saveProgress();
     emit('results', {
       state: s, stars: stars, won: !!s.terminal.won,
-      achievements: newly, replay: replayEnvelope()
+      achievements: newly, replay: replayEnvelope(),
+      eventReward: !materialWasEarned && progress.weekendStone
     });
   }
 
@@ -385,6 +444,15 @@
       out.achievements = maxMap(a.achievements, b.achievements, true);
       out.themeUnlocksSeen = (a.themeUnlocksSeen || []).concat(b.themeUnlocksSeen || [])
         .filter(function (v, i, arr) { return arr.indexOf(v) === i; });
+      out.cityRecord = betterRecord(a.cityRecord, b.cityRecord);
+      out.cityFootprint = newerChoice(a.cityFootprint, b.cityFootprint);
+      out.chaseRecord = betterRecord(a.chaseRecord, b.chaseRecord);
+      out.weekendStone = !!(a.weekendStone || b.weekendStone);
+      out.material = newerChoice(a.material, b.material);
+      var oldDays = a.dailyErrands || {}, newDays = b.dailyErrands || {};
+      Object.keys(Object.assign({}, oldDays, newDays)).forEach(function (date) {
+        out.dailyErrands[date] = maxMap(oldDays[date] || {}, newDays[date] || {});
+      });
       return out;
     },
     /** Adopt a progress document from the cloud save (remote wins). */
@@ -395,11 +463,14 @@
       return true;
     },
     DEFAULT_SETTINGS: DEFAULT_SETTINGS,
+    materialUnlocked: materialUnlocked,
+    chooseMaterial: chooseMaterial,
     /** Replace the round clock (a function returning milliseconds). */
     setClock: function (fn) { clock = fn; },
     get round() { return round; },
     startRound: startRound,
     startCountdown: startCountdown,
+    skipCountdown: skipCountdown,
     tickNow: tickNow,
     update: update,
     drop: drop,

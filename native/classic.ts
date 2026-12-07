@@ -18,7 +18,7 @@ for (const f of ["js/rng.js", "js/rules.js", "js/content.js", "js/session.js", "
 
 // -- The shapes this client reads -------------------------------------------------
 export interface Slab { x: number; z: number; w: number; d: number; perfect?: boolean }
-export interface Pending { axis: "x" | "z"; phase: number; spawnTick: number }
+export interface Pending { axis: "x" | "z" | "orbit"; phase: number; spawnTick: number; keystone?: boolean }
 export interface Score {
   heightPoints: number; perfectPoints: number; streakPoints: number;
   goalBonus: number; dropBonus: number; timeBonus: number; total: number;
@@ -30,23 +30,27 @@ export interface Cfg {
   par: { drops: number; timeSec: number } | null; lives: number;
   mechanics: { undo: boolean; hint: boolean }; endless: boolean;
   theme?: string; intro?: string; mastery?: boolean; index?: number;
+  motion?: "orbit"; district?: number; keystoneEvery?: number;
+  foundationMu?: { w: number; d: number };
 }
 export interface State {
   cfg: Cfg; tick: number; slabs: Slab[]; pending: Pending; streak: number; bestStreak: number;
   perfects: number; placed: number; drops: number; misses: number; livesLeft: number;
   score: Score; terminal: { reason: string; won: boolean } | null;
+  completedSpires?: Slab[][];
 }
 export interface RulesEvent {
   type: string; perfect?: boolean; streak?: number; livesLeft?: number;
-  axis?: "x" | "z"; side?: number; size?: number; center?: number; level?: number;
+  axis?: "x" | "z" | "orbit"; side?: number; size?: number; center?: number; level?: number;
+  pos?: number; offset?: number; keystone?: boolean; count?: number;
 }
 export interface Lesson { id: string; title: string; text: string; goal: { event: string; count: number }; cfg: Cfg }
 export interface Round {
   cfg: Cfg; mode: string; lesson: Lesson | null; state: State;
   phase: "countdown" | "active" | "paused" | "ended";
-  countdownLeft: number; lessonDone: boolean; log: unknown[];
+  countdownLeft: number; lessonDone: boolean; log: unknown[]; undoStack: unknown[];
 }
-export interface Results { state: State; stars: number; won: boolean; achievements: string[]; replay: Envelope }
+export interface Results { state: State; stars: number; won: boolean; achievements: string[]; replay: Envelope; eventReward?: boolean }
 export interface Envelope {
   cfgId: string; date: string | null; seed: number; contentVersion: number; commands: unknown[];
   result: { score: Score; drops: number; durationSec: number; won: boolean; reason: string };
@@ -55,7 +59,15 @@ export interface Progress {
   v: 1; stars: number; journeyStars: Record<string, number>; tutorialDone: boolean;
   dailies: Record<string, number>; bestScore: number; bestHeight: number; perfectsTotal: number;
   achievements: Record<string, number>; themeUnlocksSeen: string[];
+  cityRecord: TowerRecord | null; chaseRecord: TowerRecord | null;
+  cityFootprint: Footprint | null;
+  dailyErrands: Record<string, Partial<Record<ErrandId, number>>>;
+  weekendStone: boolean; material: { id: string; at: number };
 }
+export interface Footprint { w: number; d: number; at: number }
+export interface TowerRecord { height: number; score: number; slabs: Slab[] }
+export interface Material { id: string; color: number | null; glow: number | null; perfects?: number; event?: boolean }
+export type ErrandId = "height" | "streak" | "finish";
 export interface GameSettings {
   captions: boolean; leftHanded: boolean; holdToDrop: boolean; timingAssist: boolean; haptics: boolean;
   [key: string]: unknown;
@@ -64,17 +76,20 @@ export interface Theme { id: string; name: string; palette: Record<string, numbe
 export interface RngStream { next(): number; int(n: number): number }
 
 interface RulesApi {
-  TICKS_PER_SEC: number; MU: number;
+  TICKS_PER_SEC: number; MU: number; ORBIT_RADIUS: number;
   height(s: State): number;
   topSlab(s: State): Slab;
   hint(s: State): { window: { startTick: number; endTick: number }; axis: string } | null;
-  slabPosAt(cfg: Cfg, pending: Pending, level: number, tick: number): number;
-  perfectWindow(cfg: Cfg, pending: Pending, level: number, fromTick: number): { startTick: number; endTick: number } | null;
+  positionAt(cfg: Cfg, pending: Pending, level: number, tick: number, top: Slab): { x: number; z: number };
+  perfectWindow(cfg: Cfg, pending: Pending, level: number, fromTick: number, top?: Slab): { startTick: number; endTick: number } | null;
 }
 interface ContentApi {
   THEMES: Theme[]; JOURNEY: Cfg[]; CHALLENGES: Cfg[]; PRACTICE: Cfg[]; SCORE_CHASE: Cfg;
+  CITY: Cfg; DISTRICT: Cfg; MATERIALS: Material[]; ERRANDS: { id: ErrandId; target: number }[];
   ACHIEVEMENTS: { key: string; name: string; desc: string }[];
   dailyConfig(date: string): Cfg;
+  cityConfig(footprint: Footprint | null): Cfg;
+  weekendInfo(date: string): { open: boolean; saturday: string; cfg: Cfg };
   utcDateString(nowMs?: number): string;
   tutorialLessons(): Lesson[];
 }
@@ -88,10 +103,13 @@ interface SessionApi {
   mergeProgress(a: unknown, b: unknown): Progress;
   adoptProgress(p: unknown): boolean;
   DEFAULT_SETTINGS: GameSettings;
+  materialUnlocked(item: Material): boolean;
+  chooseMaterial(id: string): boolean;
   setClock(fn: () => number): void;
   readonly round: Round | null;
   startRound(cfg: Cfg, opts: { mode: string; lesson?: Lesson | null }): Round;
-  startCountdown(): void;
+  startCountdown(fast?: boolean): void;
+  skipCountdown(): boolean;
   tickNow(): number;
   update(): void;
   drop(): unknown;

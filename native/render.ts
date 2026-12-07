@@ -30,14 +30,14 @@ import {
 import { GPUParticleEmitter } from "starhermit:particles";
 import type { Material, MaterialHooks, Texture } from "starhermit:scene";
 import { createRandom, frame as engineFrame } from "starhermit:engine";
-import { Rules, type RngStream, type RulesEvent, type State } from "./classic.ts";
+import { Rules, type RngStream, type RulesEvent, type Slab, type State, type TowerRecord } from "./classic.ts";
 import { MOTE_MAX, STAR_MAX, moteCount, starCount, type Look } from "./quality.ts";
 
 export type Palette = Record<string, number>;
 
 const MU = 1000;
 const SLAB_H = 0.42; // world units per slab level
-const FRAMING = { dist: 13.5, rise: 6.2, lookDrop: 0.9 }; // authored framing constants
+const FRAMING = { dist: 13.5, rise: 6.2, lookDrop: 0.9, angle: 0.74 }; // authored 3/4 framing constants
 const KEY_DIR = new Vector3(6, 12, 4).normalize();
 const PI = Math.PI;
 
@@ -51,8 +51,23 @@ let camY = 2.4, camTargetY = 2.4, camVy = 0; // critically damped spring state
 let shakeAmp = 0, shakeT = 0;
 let time = 0;
 let lastState: State | null = null;
+let comparison: TowerRecord | null = null;
+let framedWidth = 0;
 
 const _m = new Matrix4();
+const _tmpCol = new Color();
+const _glowCol = new Color();
+/** Distinct subtle stone tone per tier so stacked courses read crisply and brighten subtly with height. */
+function slabTone(level: number): Color {
+  const base = theme ? theme.stone! : 0xbfb4a6;
+  const dark = theme ? theme.stoneDark! : 0x8a8078;
+  const glow = theme ? theme.glow! : 0xffd9a0;
+  _tmpCol.set(base);
+  if (level % 2 === 1) _tmpCol.lerp(_glowCol.set(dark), 0.14);
+  const climb = Math.min(0.18, level * 0.009);
+  if (climb > 0) _tmpCol.lerp(_glowCol.set(glow), climb);
+  return _tmpCol;
+}
 
 // Deterministic cosmetic PRNG (stars, windows), independent of gameplay streams.
 // mulberry32: its sequence is the skyline, stars and windows players see.
@@ -164,9 +179,21 @@ fn fragment(f: Fragment) -> vec4f {
   col = mix(col, col * 1.12 + uniforms.uBot * 0.05, band * 0.5 * uniforms.uBands);
   return vec4f(col, 1.0);
 }`;
-const skyDome = new Mesh(new SphereGeometry(150, 32, 16), new ShaderMaterial({
+const SKY_FRAGMENT_SIMPLE = `
+fn fragment(f: Fragment) -> vec4f {
+  let d = normalize(f.world - camera_position());
+  let h = d.y;
+  var col = mix(uniforms.uBot, uniforms.uTop, smoothstep(-0.02, 0.6, h));
+  col = mix(col, uniforms.uTop * 0.55, 1.0 - smoothstep(-0.35, 0.0, h));
+  return vec4f(col, 1.0);
+}`;
+const skyDetailedMat = new ShaderMaterial({
   uniforms: skyUniforms, fragmentShader: SKY_FRAGMENT, side: BackSide, depthWrite: false, fog: false,
-}));
+});
+const skySimpleMat = new ShaderMaterial({
+  uniforms: skyUniforms, fragmentShader: SKY_FRAGMENT_SIMPLE, side: BackSide, depthWrite: false, fog: false,
+});
+const skyDome = new Mesh(new SphereGeometry(150, 16, 8), skyDetailedMat);
 skyDome.renderOrder = -10;
 skyDome.frustumCulled = false;
 skyDome.noAO = true;
@@ -186,32 +213,84 @@ const towerGroup = new Group();
 towerGroup.movable = false;
 const slabMeshes: Mesh[] = []; // one mesh per placed slab (pooled, hidden rather than disposed)
 let movingSlab: Mesh;
+let lastMovingGlow = -1;
 // The moving slab's outline (the browser build's EdgesGeometry lines).
 const edgeMat = new MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85, depthWrite: false });
 const edges = new InstancedMesh(new BoxGeometry(1, 1, 1), edgeMat, 12);
 edges.noAO = true;
 edges.visible = false;
 const ghostMarker = new Mesh(new PlaneGeometry(1, 1).rotateX(-PI / 2),
-  new MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.18, depthWrite: false }));
+  new MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.22, depthWrite: false }));
 ghostMarker.visible = false;
 ghostMarker.noAO = true;
+// Clipped 2D overlap shadow directly under the moving slab on the top surface.
+const dropShadowMat = new MeshBasicMaterial({ color: 0x090712, transparent: true, opacity: 0.44, depthWrite: false });
+const dropShadow = new Mesh(new PlaneGeometry(1, 1).rotateX(-PI / 2), dropShadowMat);
+dropShadow.visible = false;
+dropShadow.noAO = true;
+// Crisp 4-edge target footprint frame around the top slab so edges stay legible on dark themes.
+const targetFrameMat = new MeshBasicMaterial({ color: 0xffd9a0, transparent: true, opacity: 0.52, depthWrite: false });
+const targetFrame = new InstancedMesh(new BoxGeometry(1, 1, 1), targetFrameMat, 4);
+targetFrame.visible = false;
+targetFrame.noAO = true;
+// Expanding luminous perimeter shockwave on perfect placements and wins.
+const ringMat = new MeshBasicMaterial({ color: 0xffd9a0, transparent: true, opacity: 0, depthWrite: false });
+const perfectRing = new InstancedMesh(new BoxGeometry(1, 1, 1), ringMat, 4);
+perfectRing.visible = false;
+perfectRing.noAO = true;
+let ringAnim: { x: number; y: number; z: number; w: number; d: number; t: number; dur: number; maxScale: number } | null = null;
 // Hint band: marks the perfect-drop window on the travel axis.
 const hintMat = new MeshBasicMaterial({ color: 0x9fffd0, transparent: true, opacity: 0, depthWrite: false });
 const hintBand = new Mesh(new PlaneGeometry(1, 1).rotateX(-PI / 2), hintMat);
 hintBand.noAO = true;
+// Travel-axis guide rail: flashes along the full swing when Hint is explicitly triggered.
+const axisRailMat = new MeshBasicMaterial({ color: 0x9fffd0, transparent: true, opacity: 0, depthWrite: false });
+const axisRail = new Mesh(new PlaneGeometry(1, 1).rotateX(-PI / 2), axisRailMat);
+axisRail.visible = false;
+axisRail.noAO = true;
 let hintOn = false;
-const groundMat = new MeshStandardMaterial({ color: 0x241f2e, roughness: 0.92, envMapIntensity: 0.3 });
-const ground = new Mesh(new CylinderGeometry(9, 11, 0.8, 48), groundMat);
-ground.position.y = -0.45;
+let hintPulse = false;
+const orbitRadius = Rules.ORBIT_RADIUS / MU;
+const orbitGuide = new Mesh(new TorusGeometry(orbitRadius, 0.028, 5, 80).rotateX(-PI / 2),
+  new MeshBasicMaterial({ color: 0x9fffe3, transparent: true, opacity: 0.8, depthWrite: false }));
+orbitGuide.visible = false;
+orbitGuide.noAO = true;
+const crossingMark = new Mesh(new TorusGeometry(0.23, 0.026, 5, 32).rotateX(-PI / 2),
+  new MeshBasicMaterial({ color: 0xffe7aa, depthTest: false, depthWrite: false }));
+crossingMark.visible = false;
+crossingMark.noAO = true;
+const comparisonMat = new MeshBasicMaterial({ color: 0xadccff, transparent: true, opacity: 0.42, depthWrite: false });
+const districtMat = new MeshStandardMaterial({ color: 0x827a91, roughness: 0.67 });
+const lineBox = new BoxGeometry(1, 1, 1);
+let comparisonMesh: InstancedMesh | null = null;
+let comparisonCapacity = 0;
+let districtMesh: InstancedMesh | null = null;
+let districtCapacity = 0;
+let districtCount = 0;
+const groundMat = new MeshStandardMaterial({ color: 0x2f293d, roughness: 0.86, envMapIntensity: 0.3 });
+const ground = new Mesh(new CylinderGeometry(10.5, 13, 1.2, 32), groundMat);
+ground.position.y = -0.65;
 ground.receiveShadow = true;
 ground.movable = false;
-// Luminous inlay ring on the plinth top (detailed tier; blooms softly).
+// Stepped architectural dais beneath the foundation stone.
+const daisMat = new MeshStandardMaterial({ color: 0x3b334c, roughness: 0.78, envMapIntensity: 0.35 });
+const dais = new Mesh(new CylinderGeometry(4.0, 4.6, 0.14, 32), daisMat);
+dais.position.y = -0.07;
+dais.receiveShadow = true;
+dais.movable = false;
+// Luminous inlay rings on the plinth top (visible across tiers; blooms softly on high).
 const rimGlowMat = new MeshBasicMaterial({ color: 0xffd9a0 });
-const rimGlow = new Mesh(new TorusGeometry(8.6, 0.025, 6, 128), rimGlowMat);
+const rimGlow = new Mesh(new TorusGeometry(9.8, 0.032, 4, 64), rimGlowMat);
 rimGlow.rotation.x = -PI / 2;
 rimGlow.position.y = -0.04;
 rimGlow.noAO = true;
 rimGlow.movable = false;
+const rimInnerMat = new MeshBasicMaterial({ color: 0xffd9a0, transparent: true, opacity: 0.22, depthWrite: false });
+const rimInner = new Mesh(new TorusGeometry(5.6, 0.022, 4, 48), rimInnerMat);
+rimInner.rotation.x = -PI / 2;
+rimInner.position.y = -0.035;
+rimInner.noAO = true;
+rimInner.movable = false;
 
 interface Debris { mesh: Mesh; active: boolean; vx: number; vy: number; vz: number }
 const debris: Debris[] = [];
@@ -259,8 +338,8 @@ function buildSkyline(): void {
   const count = look.budget.skyline;
   if (skyline) { scene.remove(skyline); skyline.material.dispose(); skyline.geometry.dispose(); }
   const rng = decor ?? { next: mulberry(0x51c7) };
-  const color = theme ? theme.skyline! : 0x3a3450;
-  const mat = new MeshStandardMaterial({ color, roughness: 0.9 });
+  const baseCol = new Color(theme ? theme.skyline! : 0x3a3450).lerp(new Color(theme ? theme.skyTop! : 0x2c3a5e), 0.35);
+  const mat = new MeshStandardMaterial({ color: baseCol, roughness: 0.9 });
   if (detailed) {
     mat.emissiveMap = windowTexture();
     mat.emissive.set(theme ? theme.glow! : 0xffd9a0);
@@ -269,12 +348,14 @@ function buildSkyline(): void {
   }
   const inst = new InstancedMesh(new BoxGeometry(1, 1, 1), mat, count);
   inst.movable = false;
+  const baseDepth = 26;
   for (let i = 0; i < count; i++) {
-    const ang = (i / count) * PI * 2 + rng.next() * 0.08;
-    const r = 16 + rng.next() * 22;
-    const h = 1.5 + rng.next() * 7;
-    _m.makeScale(1.2 + rng.next() * 2.2, h, 1.2 + rng.next() * 2.2);
-    _m.setPosition(Math.cos(ang) * r, h / 2 - 0.1, Math.sin(ang) * r);
+    const ang = (i / count) * PI * 2 + rng.next() * 0.06;
+    const r = 34 + rng.next() * 20;
+    const h = -1.2 + rng.next() * 4.8;
+    const totalH = h + baseDepth;
+    _m.makeScale(1.4 + rng.next() * 2.0, totalH, 1.4 + rng.next() * 2.0);
+    _m.setPosition(Math.cos(ang) * r, h - totalH / 2, Math.sin(ang) * r);
     inst.setMatrixAt(i, _m);
   }
   inst.instanceMatrix.needsUpdate = true;
@@ -371,7 +452,7 @@ function applyEnvMaps(): void {
 // --- building ------------------------------------------------------------------------
 function build(): void {
   built = true;
-  scene.add(hemi, keyLight, keyLight.target, rimLight, skyDome, towerGroup, edges, ghostMarker, hintBand, ground, rimGlow, stars, motes);
+  scene.add(hemi, keyLight, keyLight.target, rimLight, skyDome, towerGroup, edges, ghostMarker, dropShadow, targetFrame, perfectRing, hintBand, axisRail, orbitGuide, crossingMark, ground, dais, rimGlow, rimInner, stars, motes);
   // Moving slab: brighter emissive + outline edges (selection language).
   movingSlab = makeStone(0xffffff, 0xffffff, 0.55);
   movingSlab.visible = false;
@@ -398,7 +479,12 @@ export function applyLook(next: Look): void {
   renderer.shadowMap.enabled = shadows;
   keyLight.castShadow = shadows;
   // Since minor 23 the engine keeps the game's mapSize whatever the level, so the level's size is set here.
-  if (shadows) keyLight.shadow.mapSize = next.shadows;
+  if (shadows) {
+    keyLight.shadow.mapSize = next.shadows;
+    keyLight.shadow.penumbra = next.detailed ? { angle: 0.7, maxRadius: 0.6 } : null;
+  } else {
+    keyLight.shadow.penumbra = null;
+  }
   for (const s of stones) { s.mesh.castShadow = shadows; s.mesh.receiveShadow = true; }
   if (next.reflections) {
     buildEnvironment();
@@ -440,9 +526,10 @@ export function applyLook(next: Look): void {
 
 function applyBackground(): void {
   const detailed = !!look?.detailed;
-  skyDome.visible = detailed;
-  scene.background = detailed ? null : new Color(theme ? theme.skyTop! : 0x14101e);
-  rimGlow.visible = detailed;
+  skyDome.visible = true;
+  skyDome.material = detailed ? skyDetailedMat : skySimpleMat;
+  scene.background = null;
+  rimGlow.visible = true;
   rimLight.visible = detailed;
 }
 
@@ -450,24 +537,33 @@ export function setTheme(palette: Palette, decorRng: RngStream | null): void {
   theme = palette;
   decor = decorRng;
   if (!built) return;
-  scene.fog = new Fog(palette.fog!, 24, 90);
+  scene.fog = new Fog(palette.skyBot!, 26, 90);
   hemi.color.set(palette.skyBot!);
   keyLight.color.set(palette.key!);
   rimLight.color.set(palette.skyTop!).lerp(new Color(0xbfd8ff), 0.6);
-  groundMat.color.set(palette.ground!);
+  groundMat.color.set(palette.ground!).lerp(new Color(palette.stone!), 0.22);
+  daisMat.color.set(palette.ground!).lerp(new Color(palette.stone!), 0.34);
   const m = lit(movingSlab);
   m.color.set(palette.glow!);
   m.emissive.set(palette.glow!);
   m.emissiveIntensity = 0.5;
+  lastMovingGlow = -1;
   edgeMat.color.set(palette.glow!);
   (ghostMarker.material as MeshBasicMaterial).color.set(palette.glow!);
+  targetFrameMat.color.set(palette.glow!);
+  ringMat.color.set(palette.glow!);
   rimGlowMat.color.set(palette.glow!).multiplyScalar(1.15);
+  rimInnerMat.color.set(palette.glow!);
   skyUniforms.uTop.value.set(palette.skyTop!);
   skyUniforms.uBot.value.set(palette.skyBot!);
   skyUniforms.uGlow.value.set(palette.glow!);
   moteMat.color.set(palette.glow!);
-  for (const mesh of slabMeshes) { lit(mesh).color.set(palette.stone!); lit(mesh).emissive.set(palette.glow!); }
-  for (const d of debris) lit(d.mesh).color.set(palette.stoneDark!);
+  for (let i = 0; i < slabMeshes.length; i++) {
+    lit(slabMeshes[i]!).color.copy(slabTone(i));
+    lit(slabMeshes[i]!).emissive.set(palette.glow!);
+  }
+  const debrisCol = new Color(palette.stone!).lerp(new Color(palette.stoneDark!), 0.5);
+  for (const d of debris) lit(d.mesh).color.copy(debrisCol);
   applyBackground();
   buildSkyline();
 }
@@ -477,10 +573,70 @@ export function setReducedMotion(on: boolean): void {
   reducedMotion = on;
   if (look) { setMotes(moteCount(look)); setStars(starCount(look), look.animated && !on); }
 }
-export function setHintVisible(on: boolean): void {
+export function setHintVisible(on: boolean, pulsing = false): void {
   hintOn = on;
-  hintMat.opacity = on ? 0.28 : 0;
+  hintPulse = on && pulsing;
+  hintMat.opacity = on ? (pulsing ? 0.68 : 0.30) : 0;
   hintBand.visible = on;
+  axisRail.visible = hintPulse;
+  if (!hintPulse) axisRailMat.opacity = 0;
+}
+
+/** A recorded tower stays frozen during the attempt, including after a new best. */
+export function setComparison(record: TowerRecord | null): void {
+  districtCount = 0;
+  if (districtMesh) districtMesh.visible = false;
+  if (record === comparison) return;
+  comparison = record;
+  if (!record?.slabs.length) {
+    if (comparisonMesh) comparisonMesh.visible = false;
+    return;
+  }
+  const required = record.slabs.length * 12;
+  if (!comparisonMesh || required > comparisonCapacity) {
+    if (comparisonMesh) scene.remove(comparisonMesh);
+    comparisonCapacity = Math.max(comparisonCapacity * 2, required);
+    comparisonMesh = new InstancedMesh(lineBox, comparisonMat, comparisonCapacity);
+    comparisonMesh.noAO = true;
+    scene.add(comparisonMesh);
+  }
+  const outline = comparisonMesh;
+  outline.count = required;
+  for (let i = 0; i < record.slabs.length; i++) {
+    const s = record.slabs[i]!;
+    forSlabEdges(new Vector3(s.x / MU - 3.0, i * SLAB_H + SLAB_H / 2, s.z / MU + 1.2), s.w / MU, s.d / MU,
+      0.018, (edge, matrix) => outline.setMatrixAt(i * 12 + edge, matrix));
+  }
+  outline.instanceMatrix.needsUpdate = true;
+}
+
+function syncDistrict(spires: Slab[][]): void {
+  if (spires.length === districtCount) return;
+  districtCount = spires.length;
+  if (!spires.length) {
+    if (districtMesh) districtMesh.visible = false;
+    return;
+  }
+  const count = spires.reduce((total, spire) => total + spire.length, 0);
+  if (!districtMesh || count > districtCapacity) {
+    if (districtMesh) scene.remove(districtMesh);
+    districtCapacity = Math.max(districtCapacity * 2, count);
+    districtMesh = new InstancedMesh(plainGeo, districtMat, districtCapacity);
+    scene.add(districtMesh);
+  }
+  districtMesh.count = count;
+  districtMesh.visible = true;
+  let slot = 0;
+  spires.forEach((spire, i) => {
+    const offX = i === 0 ? -2.7 : 1.5;
+    const offZ = i === 0 ? 1.5 : -2.7;
+    spire.forEach((slab, level) => {
+      _m.makeScale(slab.w / MU, 1, slab.d / MU);
+      _m.setPosition(offX + slab.x / MU, level * SLAB_H + SLAB_H / 2, offZ + slab.z / MU);
+      districtMesh!.setMatrixAt(slot++, _m);
+    });
+  });
+  districtMesh.instanceMatrix.needsUpdate = true;
 }
 
 // --- state → scene -----------------------------------------------------------------
@@ -488,6 +644,9 @@ export function setHintVisible(on: boolean): void {
 export function syncState(state: State, alpha: number): void {
   if (!built || !look) return;
   lastState = state;
+  syncDistrict(state.completedSpires ?? []);
+  if (comparisonMesh) comparisonMesh.visible = !!comparison;
+  framedWidth = state.cfg.motion === "orbit" || state.completedSpires || comparison ? 8.2 : 7.0;
   const level = state.slabs.length;
   while (slabMeshes.length < level) {
     const mesh = makeStone(theme ? theme.stone! : 0xbfb4a6, theme ? theme.glow! : 0xffd9a0, 0.12);
@@ -508,6 +667,7 @@ export function syncState(state: State, alpha: number): void {
       k.set(sx, 1, sz);
       p.set(x, y, z);
       mesh.matrixWorldNeedsUpdate = true;
+      lit(mesh).color.copy(slabTone(i));
     }
     // Don't stomp an in-flight placement flash.
     if (!flashing.has(mesh)) lit(mesh).emissiveIntensity = s.perfect && i > 0 ? 0.45 : 0.12;
@@ -515,33 +675,84 @@ export function syncState(state: State, alpha: number): void {
 
   if (state.pending && !state.terminal) {
     const t = state.tick + alpha;
-    const pos = Rules.slabPosAt(state.cfg, state.pending, level, Math.floor(t));
-    const posN = Rules.slabPosAt(state.cfg, state.pending, level, Math.floor(t) + 1);
-    const interp = (pos + (posN - pos) * (t - Math.floor(t))) / MU;
     const top = state.slabs[level - 1]!;
-    const w = state.pending.axis === "x" ? top.w : top.d;
+    const tick = Math.floor(t);
+    const pos = Rules.positionAt(state.cfg, state.pending, level, tick, top);
+    const next = Rules.positionAt(state.cfg, state.pending, level, tick + 1, top);
+    const subTick = t - tick;
+    const orbit = state.pending.axis === "orbit";
     const sx = top.w / MU, sz = top.d / MU;
     const y = level * SLAB_H + SLAB_H / 2 + 0.28;
     movingSlab.visible = true;
     movingSlab.scale.set(sx, 1, sz);
-    if (state.pending.axis === "x") movingSlab.position.set(interp, y, top.z / MU);
-    else movingSlab.position.set(top.x / MU, y, interp);
+    movingSlab.position.set((pos.x + (next.x - pos.x) * subTick) / MU, y, (pos.z + (next.z - pos.z) * subTick) / MU);
+    const glow = state.pending.keystone ? 0xffd166 : theme?.glow ?? 0xffd9a0;
+    if (lastMovingGlow !== glow) {
+      lastMovingGlow = glow;
+      lit(movingSlab).color.set(glow);
+      lit(movingSlab).emissive.set(glow);
+      edgeMat.color.set(state.pending.keystone ? 0xfff0a3 : glow);
+    }
     placeEdges(movingSlab.position, sx, sz);
 
     ghostMarker.visible = true;
-    ghostMarker.scale.set(state.pending.axis === "x" ? w / MU : sx, 1, state.pending.axis === "x" ? sz : w / MU);
-    ghostMarker.position.set(top.x / MU, level * SLAB_H + 0.02, top.z / MU);
+    ghostMarker.scale.set(sx, 1, sz);
+    ghostMarker.position.set(top.x / MU, level * SLAB_H + 0.014, top.z / MU);
 
-    // Hint band across the travel axis, width = 2 × eps.
+    // Clipped 2D overlap shadow on the top slab showing exact landing area.
+    const topL = top.x / MU - sx / 2, topR = top.x / MU + sx / 2;
+    const topF = top.z / MU - sz / 2, topB = top.z / MU + sz / 2;
+    const mvL = movingSlab.position.x - sx / 2, mvR = movingSlab.position.x + sx / 2;
+    const mvF = movingSlab.position.z - sz / 2, mvB = movingSlab.position.z + sz / 2;
+    const ovL = Math.max(topL, mvL), ovR = Math.min(topR, mvR);
+    const ovF = Math.max(topF, mvF), ovB = Math.min(topB, mvB);
+    if (ovR > ovL && ovB > ovF) {
+      dropShadow.visible = true;
+      dropShadow.scale.set(ovR - ovL, 1, ovB - ovF);
+      dropShadow.position.set((ovL + ovR) / 2, level * SLAB_H + 0.02, (ovF + ovB) / 2);
+    } else {
+      dropShadow.visible = false;
+    }
+
+    // Crisp 4-edge perimeter outline around the landing top slab for dark-theme alignment.
+    placeFrame(targetFrame, top.x / MU, level * SLAB_H + 0.018, top.z / MU, sx, sz, 0.022, 0.016);
+    targetFrame.visible = true;
+
+    // Hint band across the travel axis, width = 2 × eps, extending past the slab so the hovering block never hides it.
     const eps = state.cfg.eps / MU;
-    hintBand.scale.set(state.pending.axis === "x" ? eps * 2 : sx, 1, state.pending.axis === "x" ? sz : eps * 2);
-    hintBand.position.set(top.x / MU, level * SLAB_H + 0.03, top.z / MU);
+    hintBand.scale.set(state.pending.axis === "z" ? sx + 0.55 : eps * 2, 1, state.pending.axis === "x" ? sz + 0.55 : eps * 2);
+    hintBand.position.set(top.x / MU, level * SLAB_H + 0.032, top.z / MU);
     hintBand.visible = hintOn;
+    // Travel-axis guide rail: spans the full ±2.5 swing when Hint is explicitly tapped/pressed.
+    if (hintPulse && !orbit) {
+      axisRail.scale.set(state.pending.axis === "x" ? 5.2 : 0.09, 1, state.pending.axis === "z" ? 5.2 : 0.09);
+      axisRail.position.set(top.x / MU, level * SLAB_H + 0.026, top.z / MU);
+      axisRail.visible = true;
+    } else {
+      axisRail.visible = false;
+    }
+    // When hints are visibly active, shimmer the band & target frame at the exact perfect-window crossing.
+    const inHintWindow = hintOn && Math.abs(movingSlab.position.x - top.x / MU) <= eps && Math.abs(movingSlab.position.z - top.z / MU) <= eps;
+    const isGreenTheme = theme?.stone === 0xa4b0ac;
+    const baseHintCol = isGreenTheme ? 0xffe49e : 0x9fffd0;
+    hintMat.color.set(inHintWindow ? 0xfff7d6 : baseHintCol);
+    axisRailMat.color.set(inHintWindow ? 0xfff7d6 : baseHintCol);
+    targetFrameMat.opacity = inHintWindow ? 0.96 : 0.52;
+    if (hintOn && !hintPulse) hintMat.opacity = inHintWindow ? 0.68 : 0.30;
+    orbitGuide.visible = crossingMark.visible = orbit;
+    if (orbit) {
+      orbitGuide.position.set(top.x / MU + orbitRadius, y - 0.08, top.z / MU);
+      crossingMark.position.set(top.x / MU, y - 0.07, top.z / MU);
+    }
   } else {
     movingSlab.visible = false;
     edges.visible = false;
     ghostMarker.visible = false;
+    dropShadow.visible = false;
+    targetFrame.visible = false;
     hintBand.visible = false;
+    axisRail.visible = false;
+    orbitGuide.visible = crossingMark.visible = false;
   }
   // Camera: rise with the tower via the critically damped spring.
   camTargetY = 2.4 + Math.max(0, level - 4) * SLAB_H;
@@ -551,43 +762,114 @@ export function syncState(state: State, alpha: number): void {
 /** No round: hide the round's objects (the title, the menus). */
 export function clearRound(): void {
   for (const m of slabMeshes) m.visible = false;
-  movingSlab.visible = edges.visible = ghostMarker.visible = hintBand.visible = false;
+  movingSlab.visible = edges.visible = ghostMarker.visible = dropShadow.visible = targetFrame.visible = hintBand.visible = axisRail.visible = false;
+  perfectRing.visible = false;
+  ringAnim = null;
+  orbitGuide.visible = crossingMark.visible = false;
+  if (comparisonMesh) comparisonMesh.visible = false;
+  if (districtMesh) districtMesh.visible = false;
+  framedWidth = 0;
   for (const d of debris) { d.active = false; d.mesh.visible = false; }
   camTargetY = 2.4;
 }
 
+/** Shows a calm 3-slab preview spire on the central dais for the Slab Materials screen. */
+export function showMaterialPreview(): void {
+  if (!built || !look) return;
+  clearRound();
+  while (slabMeshes.length < 3) {
+    const mesh = makeStone(theme ? theme.stone! : 0xbfb4a6, theme ? theme.glow! : 0xffd9a0, 0.12);
+    mesh.castShadow = look.shadows > 0;
+    mesh.receiveShadow = true;
+    towerGroup.add(mesh);
+    slabMeshes.push(mesh);
+  }
+  const sizes = [2.2, 2.0, 1.8];
+  for (let i = 0; i < 3; i++) {
+    const m = slabMeshes[i]!;
+    m.visible = true;
+    m.scale.set(sizes[i]!, 1, sizes[i]!);
+    m.position.set(0, i * SLAB_H + SLAB_H / 2, 0);
+    m.matrixWorldNeedsUpdate = true;
+    lit(m).color.copy(slabTone(i));
+    lit(m).emissive.set(theme ? theme.glow! : 0xffd9a0);
+    lit(m).emissiveIntensity = i === 2 ? 0.48 : 0.14;
+  }
+  camTargetY = 0.2;
+}
+
 const EDGE_T = 0.014;
 function placeEdges(c: Vector3, w: number, d: number): void {
+  forSlabEdges(c, w, d, EDGE_T, (i, matrix) => edges.setMatrixAt(i, matrix));
+  edges.instanceMatrix.needsUpdate = true;
+  edges.visible = true;
+}
+
+function forSlabEdges(c: Vector3, w: number, d: number, thickness: number, putEdge: (i: number, matrix: Matrix4) => void): void {
   const h = SLAB_H;
   let i = 0;
   const put = (x: number, y: number, z: number, sx: number, sy: number, sz: number): void => {
     _m.makeScale(sx, sy, sz);
     _m.setPosition(c.x + x, c.y + y, c.z + z);
-    edges.setMatrixAt(i++, _m);
+    putEdge(i++, _m);
   };
-  for (const sy of [-1, 1]) for (const sz of [-1, 1]) put(0, (sy * h) / 2, (sz * d) / 2, w + EDGE_T, EDGE_T, EDGE_T);
-  for (const sy of [-1, 1]) for (const sx of [-1, 1]) put((sx * w) / 2, (sy * h) / 2, 0, EDGE_T, EDGE_T, d + EDGE_T);
-  for (const sx of [-1, 1]) for (const sz of [-1, 1]) put((sx * w) / 2, 0, (sz * d) / 2, EDGE_T, h + EDGE_T, EDGE_T);
-  edges.instanceMatrix.needsUpdate = true;
-  edges.visible = true;
+  for (const sy of [-1, 1]) for (const sz of [-1, 1]) put(0, (sy * h) / 2, (sz * d) / 2, w + thickness, thickness, thickness);
+  for (const sy of [-1, 1]) for (const sx of [-1, 1]) put((sx * w) / 2, (sy * h) / 2, 0, thickness, thickness, d + thickness);
+  for (const sx of [-1, 1]) for (const sz of [-1, 1]) put((sx * w) / 2, 0, (sz * d) / 2, thickness, h + thickness, thickness);
 }
 
 // --- event effects (pooled, bounded, event-tiered) ----------------------------------------
 export function playEvents(events: RulesEvent[]): void {
   if (!built || !look) return;
   for (const ev of events) {
-    if (ev.type === "trim" && look.particles !== "off") {
+    if (ev.type === "trim") {
       spawnDebris(ev);
       if (!reducedMotion) shakeAmp = Math.min(0.06, 0.02 + (ev.size ?? 0) / 40000);
-    } else if (ev.type === "place" && ev.perfect) {
-      flashTop(1.2);
+    } else if (ev.type === "place") {
+      if (ev.perfect) {
+        flashTop(1.2);
+        if (!reducedMotion) triggerPerfectRing(1.65, 0.55);
+      }
     } else if (ev.type === "miss") {
+      spawnMissDebris(ev);
       if (!reducedMotion) shakeAmp = 0.08;
     } else if (ev.type === "win") {
       shakeAmp = 0;
       flashTop(2.2);
+      if (!reducedMotion) triggerPerfectRing(2.15, 0.8);
     }
   }
+}
+
+function triggerPerfectRing(maxScale: number, dur: number): void {
+  if (!lastState || lastState.slabs.length < 2) return;
+  const i = lastState.slabs.length - 1;
+  const s = lastState.slabs[i]!;
+  ringAnim = { x: s.x / MU, y: i * SLAB_H + SLAB_H / 2, z: s.z / MU, w: s.w / MU, d: s.d / MU, t: 0, dur, maxScale };
+  perfectRing.visible = true;
+}
+
+function placeFrame(inst: InstancedMesh, x: number, y: number, z: number, w: number, d: number, thick: number, h: number): void {
+  _m.makeScale(w + thick, h, thick); _m.setPosition(x, y, z - d / 2); inst.setMatrixAt(0, _m);
+  _m.makeScale(w + thick, h, thick); _m.setPosition(x, y, z + d / 2); inst.setMatrixAt(1, _m);
+  _m.makeScale(thick, h, d + thick); _m.setPosition(x - w / 2, y, z); inst.setMatrixAt(2, _m);
+  _m.makeScale(thick, h, d + thick); _m.setPosition(x + w / 2, y, z); inst.setMatrixAt(3, _m);
+  inst.instanceMatrix.needsUpdate = true;
+}
+
+function updatePerfectRing(dt: number): void {
+  if (!ringAnim) return;
+  ringAnim.t += dt;
+  const u = Math.min(1, ringAnim.t / ringAnim.dur);
+  if (u >= 1) {
+    ringAnim = null;
+    perfectRing.visible = false;
+    return;
+  }
+  const ease = 1 - Math.pow(1 - u, 3);
+  const scale = 1 + (ringAnim.maxScale - 1) * ease;
+  ringMat.opacity = 0.92 * (1 - u);
+  placeFrame(perfectRing, ringAnim.x, ringAnim.y, ringAnim.z, ringAnim.w * scale, ringAnim.d * scale, 0.055 * (1 - 0.5 * u), 0.04);
 }
 
 function flashTop(strength: number): void {
@@ -602,30 +884,69 @@ function flashTop(strength: number): void {
   tween(m, { emissiveIntensity: base }, { duration: 1.1, easing: "easeOutExpo", onComplete: () => { flashing.delete(mesh); } });
 }
 
-function spawnDebris(ev: RulesEvent): void {
-  if (!lastState || !look) return;
+function acquireDebris(): Debris | null {
+  if (!look) return null;
   let d = debris.find((x) => !x.active);
   if (!d) {
-    if (debris.length >= look.budget.debris) return; // pooled cap from the budget
+    if (debris.length >= look.budget.debris) return null; // pooled cap from the budget
     const mesh = makeStone(theme ? theme.stoneDark! : 0x8a8078, 0x000000, 0);
     mesh.castShadow = look.shadows > 0;
     scene.add(mesh);
     d = { mesh, active: false, vx: 0, vy: 0, vz: 0 };
     debris.push(d);
   }
+  return d;
+}
+
+function spawnDebris(ev: RulesEvent): void {
+  if (!lastState) return;
+  const d = acquireDebris();
+  if (!d) return;
   const s = lastState.slabs[lastState.slabs.length - 1]!;
   const size = (ev.size ?? 0) / MU;
   const side = ev.side ?? 1;
+  lit(d.mesh).color.set(theme ? theme.stone! : 0xbfb4a6).lerp(new Color(theme ? theme.stoneDark! : 0x8a8078), 0.5);
+  lit(d.mesh).emissive.set(theme ? theme.glow! : 0xffd9a0);
+  lit(d.mesh).emissiveIntensity = 0.08;
   d.active = true;
-  d.vx = ev.axis === "x" ? side * 1.6 : 0;
-  d.vz = ev.axis === "z" ? side * 1.6 : 0;
-  d.vy = 0;
+  d.vx = ev.axis === "x" ? side * 2.0 : 0;
+  d.vz = ev.axis === "z" ? side * 2.0 : 0;
+  d.vy = 1.0;
   d.mesh.visible = true;
   d.mesh.rotation.set(0, 0, 0);
   if (ev.axis === "x") d.mesh.scale.set(size, 1, s.d / MU);
   else d.mesh.scale.set(s.w / MU, 1, size);
   d.mesh.position.set(ev.axis === "x" ? (ev.center ?? 0) / MU : s.x / MU, (ev.level ?? 0) * SLAB_H + SLAB_H / 2,
     ev.axis === "z" ? (ev.center ?? 0) / MU : s.z / MU);
+}
+
+/** A missed slab or rejected keystone visibly sails past the spire and tumbles into the mist. */
+function spawnMissDebris(ev: RulesEvent): void {
+  if (!lastState) return;
+  const d = acquireDebris();
+  if (!d) return;
+  const top = lastState.slabs[lastState.slabs.length - 1]!;
+  const dir = (ev.offset ?? 1) >= 0 ? 1 : -1;
+  if (ev.keystone) {
+    // Muted bronze so the tumbling rejected keystone never competes with the freshly spawned live gold keystone.
+    lit(d.mesh).color.set(0x8a6d3b);
+    lit(d.mesh).emissive.set(0xffd166);
+    lit(d.mesh).emissiveIntensity = 0.08;
+  } else {
+    lit(d.mesh).color.set(theme ? theme.stone! : 0xbfb4a6).lerp(new Color(theme ? theme.stoneDark! : 0x8a8078), 0.5);
+    lit(d.mesh).emissive.set(theme ? theme.glow! : 0xffd9a0);
+    lit(d.mesh).emissiveIntensity = 0.1;
+  }
+  d.active = true;
+  d.vx = ev.axis === "z" ? 0 : dir * 2.4;
+  d.vz = ev.axis === "z" ? dir * 2.4 : 0;
+  d.vy = 0.85;
+  d.mesh.visible = true;
+  d.mesh.rotation.set(0, 0, 0);
+  d.mesh.scale.set(top.w / MU, 1, top.d / MU);
+  const px = ev.axis === "x" ? (ev.pos ?? top.x) / MU : top.x / MU;
+  const pz = ev.axis === "z" ? (ev.pos ?? top.z) / MU : top.z / MU;
+  d.mesh.position.set(px, (ev.level ?? lastState.slabs.length) * SLAB_H + SLAB_H / 2 + 0.28, pz);
 }
 
 // --- per frame ---------------------------------------------------------------------------
@@ -650,8 +971,15 @@ export function frame(dtRaw: number): void {
     camera.aspect = fr.width / fr.height;
     camera.updateProjectionMatrix();
   }
-  camera.position.set(sx, camY + FRAMING.rise, FRAMING.dist + sz);
-  camera.lookAt(0, camY - FRAMING.lookDrop, 0);
+  const aspect = camera.aspect;
+  const extraDistance = framedWidth ? Math.max(0, framedWidth / Math.max(0.42, aspect) - 8.5) : 0;
+  const portrait = framedWidth && aspect < 0.8;
+  const dist = FRAMING.dist + extraDistance;
+  camera.position.set(Math.sin(FRAMING.angle) * dist + sx, camY + FRAMING.rise, Math.cos(FRAMING.angle) * dist + sz);
+  camera.lookAt(0, camY - FRAMING.lookDrop + (portrait ? 0.45 : 0), 0);
+
+  // Expanding perfect shockwave ring.
+  updatePerfectRing(dt);
 
   // Debris falls under gravity and tumbles.
   for (const d of debris) {
@@ -660,8 +988,11 @@ export function frame(dtRaw: number): void {
     d.mesh.position.x += d.vx * dt;
     d.mesh.position.z += d.vz * dt;
     d.mesh.position.y += d.vy * dt;
-    if (!reducedMotion) d.mesh.rotation.x += 2.4 * dt;
-    if (d.mesh.position.y < -2) { d.active = false; d.mesh.visible = false; }
+    if (!reducedMotion) {
+      d.mesh.rotation.x += 2.6 * dt;
+      d.mesh.rotation.z += 1.4 * dt;
+    }
+    if (d.mesh.position.y < -2.5) { d.active = false; d.mesh.visible = false; }
   }
 
   // Ambient motion: sky bands drift, stars twinkle, motes rise, the moving slab breathes.
@@ -676,4 +1007,9 @@ export function frame(dtRaw: number): void {
   if (motesWarmIn > 0 && --motesWarmIn === 0) motes.prewarm(14); // as if it had been rising all along
   motes.position.y = camY - 0.5;
   if (movingSlab.visible && !flashing.size) lit(movingSlab).emissiveIntensity = animate ? 0.5 + 0.1 * Math.sin(time * 3.2) : 0.5;
+  if (hintOn && hintPulse) {
+    const wave = Math.abs(Math.sin(engineFrame().time * 8));
+    hintMat.opacity = 0.62 + 0.30 * wave;
+    axisRailMat.opacity = 0.28 + 0.24 * wave;
+  }
 }

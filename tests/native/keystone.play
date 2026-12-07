@@ -1,0 +1,42 @@
+# A regular trim advances, a gold trim spends one spare, and a centred retry clears.
+# viewport 1120x780@1
+until 500 Play
+frames 5
+click =Play
+until 120 Choose a mode
+frames 5
+click =Challenge
+until 120 Keystone
+frames 5
+save challenge-picker
+click =Keystone
+frames 264
+key Space 2
+expect HEIGHT1
+expect SPARESLABS3
+expect perfect landing required
+save normal-trim-marked-next
+frames 157
+key Space 2
+expect HEIGHT1
+expect SPARESLABS2
+expect SPARE SLAB SPENT
+save keystone-rejected
+frames 178
+key Space 2
+expect HEIGHT2
+expect STREAK1
+expect SPARESLABS2
+save keystone-retry-landed
+frames 128
+key Space 2
+frames 158
+key Space 2
+frames 54
+key Space 2
+frames 71
+key Space 2
+until 150 Stage complete!
+expect Perfect placements (5)
+frames 5
+save keystone-clear

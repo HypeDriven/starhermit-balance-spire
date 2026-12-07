@@ -23,6 +23,7 @@
   var TICKS_PER_SEC = 60;
   var MU = 1000;               // milli-units per world unit
   var HALF_RANGE = 2500;       // slab travel half-amplitude (mu), constant
+  var ORBIT_RADIUS = 1250;
 
   var HEIGHT_PT = 10;          // per slab placed
   var PERFECT_PT = 25;         // per perfect placement
@@ -88,6 +89,10 @@
       w: Math.max(400, Math.round(((c.base && c.base.w) || 2) * MU) & ~1),
       d: Math.max(400, Math.round(((c.base && c.base.d) || 2) * MU) & ~1)
     };
+    // Saved city footprints preserve even the narrowest successful trim.
+    if (c.foundationMu && ['w', 'd'].every(function (key) {
+      return Number.isInteger(c.foundationMu[key]) && c.foundationMu[key] > 0 && c.foundationMu[key] <= c.baseMu[key];
+    })) c.baseMu = clone(c.foundationMu);
     c.speed = Number(c.speed) > 0 ? Number(c.speed) : 1.5;
     c.speedRamp = Number(c.speedRamp) >= 0 ? Number(c.speedRamp) : 0;
     c.goalHeight = Math.max(0, Math.floor(c.goalHeight || 0));
@@ -114,7 +119,7 @@
   // is always reachable, so a perfect drop is possible at every level.
   function periodTicks(cfg, level) {
     var muPerTick = speedAt(cfg, level) * MU / TICKS_PER_SEC;
-    var P0 = 4 * HALF_RANGE / muPerTick;
+    var P0 = (cfg.motion === 'orbit' ? 2 * Math.PI * ORBIT_RADIUS : 4 * HALF_RANGE) / muPerTick;
     var P = Math.max(4, Math.ceil(P0));
     return P + (P % 2);
   }
@@ -142,10 +147,40 @@
     return Math.round(-HALF_RANGE + k * 2 * HALF_RANGE);
   }
 
+  // The orbit is tangent to the current landing centre. Tick zero of each
+  // circuit lands dead centre, even after a previous drop trimmed both sides.
+  function positionAt(cfg, pending, level, atTick, top) {
+    if (pending.axis === 'orbit') {
+      var period = periodTicks(cfg, level);
+      var tick = Math.max(0, atTick - pending.spawnTick) + Math.floor(pending.phase * period);
+      var angle = (tick % period) * (2 * Math.PI / period);
+      return {
+        x: top.x + Math.round(ORBIT_RADIUS * (1 - Math.cos(angle))),
+        z: top.z + Math.round(ORBIT_RADIUS * Math.sin(angle))
+      };
+    }
+    var position = slabPosAt(cfg, pending, level, atTick);
+    return pending.axis === 'x' ? { x: position, z: top.z } : { x: top.x, z: position };
+  }
+
+  function isPerfect(cfg, position, top) {
+    return Math.abs(position.x - top.x) <= cfg.eps && Math.abs(position.z - top.z) <= cfg.eps;
+  }
+
   // Next absolute-tick window [start,end] (inclusive) where the moving
   // slab is within eps of the tower center: the perfect-drop window.
-  function perfectWindow(cfg, pending, level, fromTick) {
+  function perfectWindow(cfg, pending, level, fromTick, top) {
     var P = periodTicks(cfg, level);
+    if (pending.axis === 'orbit' || top) {
+      var target = top || { x: 0, z: 0 };
+      var start = fromTick;
+      var limit = fromTick + P;
+      while (start < limit && !isPerfect(cfg, positionAt(cfg, pending, level, start, target), target)) start++;
+      if (start === limit) return null;
+      var end = start;
+      while (end < limit && isPerfect(cfg, positionAt(cfg, pending, level, end + 1, target), target)) end++;
+      return { startTick: start, endTick: end };
+    }
     var half = P / 2;
     var eps = epsAt(cfg, level);
     var k0 = (HALF_RANGE - eps) / (2 * HALF_RANGE);
@@ -208,6 +243,7 @@
       terminal: null,
       events: []
     };
+    if (cfg.district) state.completedSpires = [];
     spawnPending(state, rng, 0);
     state.rngState = rng.state;
     return state;
@@ -216,16 +252,18 @@
   function spawnPending(state, rng, atTick) {
     var level = state.slabs.length; // next slab's 1-based level
     state.pending = {
-      axis: state.cfg.axisPattern === 'x-only' ? 'x'
+      axis: state.cfg.motion === 'orbit' ? 'orbit'
+          : state.cfg.axisPattern === 'x-only' ? 'x'
           : state.cfg.axisPattern === 'z-only' ? 'z'
           : axisForLevel(level),
       phase: rng.next(),
       spawnTick: atTick
     };
+    if (state.cfg.keystoneEvery && level % state.cfg.keystoneEvery === 0) state.pending.keystone = true;
   }
 
   function topSlab(state) { return state.slabs[state.slabs.length - 1]; }
-  function height(state) { return state.slabs.length - 1; }
+  function height(state) { return state.placed; }
 
   // ---------- legality ----------
 
@@ -242,14 +280,14 @@
       drop: true,
       timeout: !!state.cfg.timeLimitSec,
       resign: true,
-      perfectWindow: perfectWindow(state.cfg, state.pending, state.slabs.length, state.tick + 1)
+      perfectWindow: perfectWindow(state.cfg, state.pending, state.slabs.length, state.tick + 1, topSlab(state))
     };
   }
 
   // Hint = the same legality surface: the next perfect-drop window.
   function hint(state) {
     if (state.terminal) return null;
-    var w = perfectWindow(state.cfg, state.pending, state.slabs.length, state.tick + 1);
+    var w = perfectWindow(state.cfg, state.pending, state.slabs.length, state.tick + 1, topSlab(state));
     if (!w) return null;
     return { window: w, axis: state.pending.axis, why: 'perfect-window' };
   }
@@ -314,29 +352,28 @@
     var level = s.slabs.length;
     var top = topSlab(s);
     var axis = s.pending.axis;
-    var pos = slabPosAt(s.cfg, s.pending, level, atTick);
-    var topC = axis === 'x' ? top.x : top.z;
-    var w = axis === 'x' ? top.w : top.d;
-    var left = Math.max(pos - w / 2, topC - w / 2);
-    var right = Math.min(pos + w / 2, topC + w / 2);
-    var overlap = right - left;
-    var offset = pos - topC;
+    var pos = positionAt(s.cfg, s.pending, level, atTick, top);
+    var dx = pos.x - top.x, dz = pos.z - top.z;
+    var axialOffset = axis === 'z' ? dz : dx;
+    var axialWidth = axis === 'z' ? top.d : top.w;
+    var perfect = isPerfect(s.cfg, pos, top);
 
-    if (Math.abs(offset) <= s.cfg.eps) {
+    if (perfect) {
       // Perfect: no trim, streak grows.
       s.streak++;
       s.perfects++;
       s.bestStreak = Math.max(s.bestStreak, s.streak);
       s.score.perfectPoints += PERFECT_PT;
       s.score.streakPoints += STREAK_PT * (s.streak - 1);
-      placeSlab(s, axis, topC, w, true, offset, rng, atTick);
-    } else if (overlap <= 0) {
-      // Clean miss: the slab sails past and the tower keeps nothing.
+      placeSlab({ x: top.x, z: top.z, w: top.w, d: top.d, perfect: true });
+    } else if (s.pending.keystone || Math.abs(dx) >= top.w || Math.abs(dz) >= top.d) {
       s.misses++;
       s.streak = 0;
       s.livesLeft--;
-      s.events.push({ type: 'miss', level: level, axis: axis, pos: pos, size: w,
-                      offset: offset, livesLeft: s.livesLeft });
+      var miss = { type: 'miss', level: level, axis: axis, pos: axis === 'z' ? pos.z : pos.x, size: axialWidth,
+                   offset: axialOffset, livesLeft: s.livesLeft };
+      if (s.pending.keystone) miss.keystone = true;
+      s.events.push(miss);
       if (s.livesLeft <= 0) {
         s.terminal = { reason: TERMINAL.MISSED, won: false };
         s.events.push({ type: 'lose', reason: TERMINAL.MISSED });
@@ -344,14 +381,13 @@
         spawnPending(s, rng, atTick); // a fresh slab slides in for the retry
       }
     } else {
-      // Trim: keep the overlap, shed the overhang.
-      var newC = Math.round((left + right) / 2);
-      var overhang = w - overlap;
+      // The intersection of identical rectangles is their centre midpoint
+      // and the original dimensions minus the displacement on each axis.
       s.streak = 0;
-      s.events.push({ type: 'trim', level: level, axis: axis,
-                      side: offset > 0 ? 1 : -1, size: Math.round(overhang),
-                      center: Math.round(offset > 0 ? right + overhang / 2 : left - overhang / 2) });
-      placeSlab(s, axis, newC, Math.round(overlap), false, offset, rng, atTick);
+      if (dx) trim('x', dx, top.x, top.w);
+      if (dz) trim('z', dz, top.z, top.d);
+      placeSlab({ x: Math.round(top.x + dx / 2), z: Math.round(top.z + dz / 2),
+                  w: top.w - Math.abs(dx), d: top.d - Math.abs(dz), perfect: false });
     }
 
     // Win / move-limit checks after resolution.
@@ -371,21 +407,34 @@
       s.events.push({ type: 'lose', reason: TERMINAL.MOVES });
     }
 
+    if (!s.terminal && s.completedSpires && s.slabs.length - 1 === s.cfg.district) {
+      var previous = topSlab(s);
+      s.completedSpires.push(s.slabs);
+      s.slabs = [{ x: 0, z: 0, w: previous.w, d: previous.d, perfect: false }];
+      s.pending = null;
+      s.events.push({ type: 'district', count: s.completedSpires.length + 1 });
+    }
+    if (!s.pending) spawnPending(s, rng, atTick);
+
     s.rngState = rng.state;
     finalizeScore(s); // total is live during play, not just at the end
     return { ok: true, state: s, events: s.events };
 
-    function placeSlab(st, ax, center, size, perfect, off, r, t) {
-      var prev = topSlab(st);
-      var slab = ax === 'x'
-        ? { x: center, z: prev.z, w: size, d: prev.d, perfect: perfect }
-        : { x: prev.x, z: center, w: prev.w, d: size, perfect: perfect };
-      st.slabs.push(slab);
-      st.placed++;
-      st.score.heightPoints += HEIGHT_PT;
-      st.events.push({ type: 'place', level: st.slabs.length - 1, axis: ax,
-                       perfect: perfect, offset: off, width: size, streak: st.streak });
-      spawnPending(st, r, t);
+    function trim(trimAxis, offset, center, width) {
+      s.events.push({ type: 'trim', level: level, axis: trimAxis,
+                      side: offset > 0 ? 1 : -1, size: Math.abs(offset),
+                      center: Math.round(center + Math.sign(offset) * width / 2 + offset / 2) });
+    }
+
+    function placeSlab(slab) {
+      s.slabs.push(slab);
+      s.placed++;
+      s.score.heightPoints += HEIGHT_PT;
+      s.events.push({ type: 'place', level: level, axis: axis, perfect: slab.perfect,
+                      offset: axialOffset, width: axis === 'z' ? slab.d : slab.w, streak: s.streak });
+      // Preserve the pending slab and RNG draw recorded in classic ranked replays.
+      if (!s.completedSpires || s.slabs.length - 1 !== s.cfg.district) spawnPending(s, rng, atTick);
+      else s.pending = null;
     }
   }
 
@@ -446,6 +495,8 @@
     periodTicks: periodTicks,
     axisForLevel: axisForLevel,
     slabPosAt: slabPosAt,
+    positionAt: positionAt,
+    ORBIT_RADIUS: ORBIT_RADIUS,
     perfectWindow: perfectWindow,
     topSlab: topSlab,
     height: height,

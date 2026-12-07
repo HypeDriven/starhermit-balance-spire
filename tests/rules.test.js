@@ -462,4 +462,69 @@ test('golden session: fixed seed and script produce the canonical hash', () => {
   assert.strictEqual(Rules.hashState(s), GOLDEN_HASH);
 });
 
+test('an orbit crosses the landing centre and trims both axes from the same tick', () => {
+  const cfg = Content.CHALLENGES.find((item) => item.id === 'circle-pass');
+  const initial = Rules.createGame(cfg);
+  const top = Rules.topSlab(initial);
+  const pos = (tick) => Rules.positionAt(initial.cfg, initial.pending, 1, tick, top);
+  const ticks = Array.from({ length: Rules.periodTicks(initial.cfg, 1) }, (_, i) => i + 1);
+  assert.ok(ticks.some((tick) => pos(tick).x === 0 && pos(tick).z === 0));
+  const trimTick = ticks.find((tick) => pos(tick).x > 200 && Math.abs(pos(tick).z) > 200 && pos(tick).x < 1400);
+  const trim = Rules.applyCommand(initial, { type: 'drop', atTick: trimTick });
+  assert.equal(trim.events.filter((event) => event.type === 'trim').length, 2);
+  assert.equal(Rules.topSlab(trim.state).w, top.w - Math.abs(pos(trimTick).x));
+  assert.equal(Rules.topSlab(trim.state).d, top.d - Math.abs(pos(trimTick).z));
+  const hint = Rules.hint(trim.state);
+  const perfect = Rules.applyCommand(trim.state, { type: 'drop', atTick: hint.window.startTick });
+  assert.equal(perfect.state.perfects, 1);
+  assert.equal(Rules.topSlab(perfect.state).w, Rules.topSlab(trim.state).w);
+});
+
+test('a keystone rejects an ordinary trim and respawns as a keystone', () => {
+  const cfg = Content.CHALLENGES.find((item) => item.id === 'keystone');
+  const first = Rules.createGame(cfg);
+  const ordinary = Rules.applyCommand(first, { type: 'drop', atTick: dropAtOffset(first, 340) });
+  assert.equal(ordinary.state.placed, 1);
+  assert.equal(ordinary.state.livesLeft, 3);
+  assert.equal(ordinary.state.pending.keystone, true);
+  const trim = Rules.applyCommand(ordinary.state, { type: 'drop', atTick: dropAtOffset(ordinary.state, 340) });
+  assert.equal(trim.events[0].keystone, true);
+  assert.equal(trim.state.placed, 1);
+  assert.equal(trim.state.livesLeft, 2);
+  assert.deepEqual(Rules.topSlab(trim.state), Rules.topSlab(ordinary.state));
+  assert.equal(trim.state.pending.keystone, true);
+  const landed = Rules.applyCommand(trim.state, { type: 'drop', atTick: Rules.hint(trim.state).window.startTick });
+  assert.equal(landed.state.placed, 2);
+  assert.equal(landed.state.perfects, 1);
+  assert.equal(landed.state.pending.keystone, undefined);
+});
+
+test('a district carries the exact footprint and scores all three spires', () => {
+  let s = Rules.createGame(Content.DISTRICT);
+  s = Rules.applyCommand(s, { type: 'drop', atTick: dropAtOffset(s, 300) }).state;
+  s = Rules.applyCommand(s, { type: 'drop', atTick: dropAtOffset(s, -210) }).state;
+  const top = Rules.topSlab(s);
+  s = Rules.applyCommand(s, { type: 'drop', atTick: Rules.hint(s).window.startTick }).state;
+  assert.equal(s.completedSpires.length, 1);
+  assert.equal(Rules.height(s), 3);
+  assert.deepEqual(s.slabs, [{ x: 0, z: 0, w: top.w, d: top.d, perfect: false }]);
+  while (!s.terminal) s = Rules.applyCommand(s, { type: 'drop', atTick: Rules.hint(s).window.startTick }).state;
+  assert.equal(s.terminal.won, true);
+  assert.equal(s.placed, 9);
+  assert.equal(s.completedSpires.length, 2);
+  assert.equal(s.score.heightPoints, 90);
+});
+
+test('a weekend shares Saturday’s seed and a carried footprint never widens', () => {
+  assert.equal(Content.weekendInfo('2026-12-02').open, false);
+  const sat = Content.weekendInfo('2026-12-05');
+  const sun = Content.weekendInfo('2026-12-06');
+  assert.equal(sat.open && sun.open, true);
+  assert.deepEqual(sat.cfg, sun.cfg);
+  assert.notEqual(sat.cfg.seed, Content.weekendInfo('2026-12-12').cfg.seed);
+  const carried = Rules.createGame(Content.cityConfig({ w: 113, d: 901 }));
+  assert.deepEqual(Rules.topSlab(carried), { x: 0, z: 0, w: 113, d: 901, perfect: false });
+  assert.equal(Rules.topSlab(Rules.createGame(Content.CITY)).w, 2000);
+});
+
 console.log('\n' + passed + ' tests passed');

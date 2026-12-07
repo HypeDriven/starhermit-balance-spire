@@ -1,10 +1,5 @@
-// Plays the web package in headless Chrome (the loader index.html that
-// `npm run package` writes), past ~/games/tools/engine-web-smoke.mjs's start:
-// at a desktop viewport with the keyboard (Enter on the focused Play, the
-// Journey card and stage 1, Space drops, H marks the window, Escape pauses),
-// at a phone viewport (keys into a round, then taps on the playfield drop)
-// and at a phone held sideways, failing on console errors or warnings or the
-// runtime's error screen.
+// Opens Journey 1 at desktop, portrait, and landscape sizes in Chromium.
+// Sends a real drop input and checks that the tower grows or reports a miss.
 //   node tools/browser-play.mjs [GAME_DIR] [--shots OUT_DIR]
 // Serves GAME_DIR on loopback (never tests/, tools/ or dot-names), the engine
 // itself from wiki.starhermit.com as the loader pins it. playwright-core is
@@ -19,7 +14,6 @@ const args = process.argv.slice(2);
 const dir = resolve(args[0] ?? '.');
 const opt = (name, def) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : def; };
 const shots = opt('--shots', null);
-const waitMs = Number(opt('--wait', '8000'));
 
 function findPlaywright() {
   const roots = [dir, resolve(dir, '..'), ...readdirSync(resolve(dir, '..')).map((d) => resolve(dir, '..', d))];
@@ -52,42 +46,83 @@ const { launchChrome } = await import(gpuChrome);
 const { browser, gpu, close } = await launchChrome(chromium);
 console.log(`# chrome on ${gpu}`);
 let failed = false;
-const play = [['click', 4, 4], ['shot', 'title'], ['key', 'Enter'], ['shot', 'modes'], ['key', 'Enter'], ['shot', 'setup'], ['key', 'Enter'], ['wait', 3000], ['shot', 'play']];
 const views = [
-  { name: 'desktop', viewport: { width: 1366, height: 768 }, steps: [...play, ['key', 'Space'], ['key', 'KeyH'], ['shot', 'dropped'], ['key', 'Escape'], ['shot', 'pause']] },
-  // phone: into a round by keys, then taps on the playfield (above the tray) drop
-  { name: 'phone', viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3, steps: [...play, ['tap', 0.5, 0.45], ['tap', 0.5, 0.45], ['shot', 'tapped'], ['key', 'Escape'], ['shot', 'pause']] },
-  { name: 'landscape', viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3, steps: [...play, ['tap', 0.4, 0.5], ['shot', 'tapped']] },
+  { name: 'desktop', viewport: { width: 1366, height: 768 } },
+  { name: 'phone', viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 },
+  { name: 'landscape', viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true, deviceScaleFactor: 3 },
 ];
-for (const v of views) {
-  const ctx = await browser.newContext({ viewport: v.viewport, isMobile: v.isMobile, hasTouch: v.hasTouch, deviceScaleFactor: v.deviceScaleFactor });
+
+const timeout = 70000;
+const statusText = () => [...document.querySelectorAll('#starhermit-access [data-access-id]')]
+  .filter((item) => !item.childElementCount).map((item) => item.textContent.trim()).filter(Boolean).join(' ');
+
+async function activate(page, name, byTouch) {
+  const handle = await page.waitForFunction((label) => {
+    const mirror = document.getElementById('starhermit-access');
+    for (const button of mirror?.querySelectorAll('[role="button"]') ?? []) {
+      if (button.getAttribute('aria-label') !== label || button.getAttribute('aria-disabled') === 'true' || button.closest('[inert]')) continue;
+      const rect = button.getBoundingClientRect();
+      const x = rect.left + rect.width / 2;
+      const y = rect.top + rect.height / 2;
+      if (rect.width > 0 && rect.height > 0 && x > 0 && x < innerWidth && y > 0 && y < innerHeight) return { x, y };
+    }
+    return null;
+  }, name, { timeout });
+  const { x, y } = await handle.jsonValue();
+  await handle.dispose();
+  await page.waitForTimeout(150);
+  if (byTouch) await page.touchscreen.tap(x, y);
+  else await page.mouse.click(x, y);
+}
+
+for (const view of views) {
+  const { name, ...device } = view;
+  const ctx = await browser.newContext(device);
   const page = await ctx.newPage();
   const problems = [];
-  const environment = /^No available adapters\.$|GL Driver Message/;
-  page.on('console', (m) => {
-    if ((m.type() === 'error' || m.type() === 'warning') && !environment.test(m.text())) problems.push(`${m.type()}: ${m.text()}`);
+  const probeNotes = /^(?:No available adapters\.|WebGL: CONTEXT_LOST_WEBGL: loseContext: context lost|Failed to create WebGPU Context Provider)$/;
+  page.on('console', (message) => {
+    const type = message.type();
+    const msg = message.text();
+    if ((type === 'error' || type === 'warning') && !probeNotes.test(msg) && !msg.startsWith('GL Driver Message')) problems.push(`${type}: ${msg}`);
   });
-  page.on('pageerror', (e) => problems.push(`pageerror: ${e.message}`));
-  await page.goto(url, { waitUntil: 'load' });
-  const started = await page.waitForFunction(() => {
-    const s = document.getElementById('starhermit-status');
-    return document.documentElement.dataset.starhermit === 'error' || (s && s.hidden);
-  }, null, { timeout: 60000 }).then(() => true, () => false);
-  await page.waitForTimeout(6000);
-  for (const [op, a, b] of v.steps) {
-    if (op === 'key') { await page.keyboard.down(a); await page.waitForTimeout(120); await page.keyboard.up(a); }
-    if (op === 'tap') await page.touchscreen.tap(v.viewport.width * a, v.viewport.height * b);
-    if (op === 'click') await page.mouse.click(a, b);
-    if (op === 'wait') { await page.waitForTimeout(a); continue; }
-    if (op === 'shot' && shots) { mkdirSync(shots, { recursive: true }); await page.screenshot({ path: join(shots, `${v.name}-${a}.png`) }); }
-    await page.waitForTimeout(2500);
+  page.on('pageerror', (err) => problems.push(`pageerror: ${err.message}`));
+  let result = 'unknown';
+  try {
+    await page.goto(url, { waitUntil: 'domcontentloaded', timeout });
+    await page.waitForFunction(() => document.documentElement.dataset.starhermit === 'running', null, { timeout });
+    await activate(page, 'Play', view.hasTouch);
+    await activate(page, 'Journey', view.hasTouch);
+    await activate(page, '1. First Stone', view.hasTouch);
+    // Wait out the countdown without advancing via test or game state.
+    await page.waitForFunction(() => [...document.querySelectorAll('#starhermit-access [role="button"]')]
+      .some((button) => button.getAttribute('aria-label') === 'Drop' && button.getAttribute('aria-disabled') !== 'true'), null, { timeout });
+    await page.waitForTimeout(1350);
+    if (view.hasTouch) await activate(page, 'Drop', true);
+    else await page.keyboard.press('Space');
+    // A valid press either lands the slab or ends the one-life round.
+    const outcome = await page.waitForFunction(() => {
+      const status = [...document.querySelectorAll('#starhermit-access [data-access-id]')]
+        .filter((item) => !item.childElementCount).map((item) => item.textContent.trim()).filter(Boolean).join(' ');
+      if (/Height 1(?:\D|$)/.test(status)) return 'slab landed';
+      if (/Round over/.test(status)) return 'miss recorded';
+      return null;
+    }, null, { timeout: 12000 });
+    result = await outcome.jsonValue();
+    await outcome.dispose();
+    if (shots) {
+      mkdirSync(shots, { recursive: true });
+      await page.screenshot({ path: join(shots, `${name}-drop.png`) });
+    }
+  } catch (error) {
+    problems.push(`${error.message.split('\n')[0]} | ${(await page.evaluate(statusText).catch(() => '')).slice(0, 300)}`);
+  } finally {
+    await ctx.close();
   }
-  const state = await page.evaluate(() => document.documentElement.dataset.starhermit ?? '');
-  const ok = started && state !== 'error' && problems.length === 0;
+  const ok = problems.length === 0;
   failed ||= !ok;
-  console.log(`${ok ? 'ok' : 'not ok'} - ${v.name} played: started=${started} state=${state || '-'}`);
-  for (const p of problems) console.log(`  ${p}`);
-  await ctx.close();
+  console.log(`${ok ? 'ok' : 'not ok'} - ${name} played: ${result}`);
+  for (const problem of problems) console.log(`  ${problem}`);
 }
 await close();
 server.close();

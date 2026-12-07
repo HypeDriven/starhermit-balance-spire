@@ -25,6 +25,31 @@ export function initStyles(): void {
     ...css.styles,
     // Text-style symbols from the engine's emoji font, the same glyph everywhere (`starhermit css` drops this family).
     ".stars": { text: { color: "$accent", font: __l10nFont("StarHermit Emoji") } },
+    ".btn-primary-text": { text: { color: "#241c10", weight: "600" } },
+    ".btn-hint-active": {
+      background: "#1c3630", border: { width: 2, color: "#9fffd0" },
+      text: { color: "#9fffd0", weight: "600" },
+    },
+    ".kbd-primary": {
+      text: { color: "#241c10", size: 11.2, weight: "600" }, background: "#241c1028",
+      padding: { top: 2, end: 6, bottom: 2, start: 6 }, radius: 4,
+    },
+    ".caption-perfect": {
+      background: "#241c10eb", border: { width: 1, color: "$accent" }, radius: 999,
+      padding: { top: 5, end: 14, bottom: 5, start: 14 }, text: { color: "$accent", size: 15.5, weight: "700" },
+    },
+    ".callout-perfect": {
+      background: "#241c10e6", border: { width: 1, color: "$accent" }, radius: 999,
+      padding: { top: 6, end: 16, bottom: 6, start: 16 }, text: { color: "$accent", size: 17, weight: "700" },
+    },
+    ".callout-trim": {
+      background: "#181424cc", border: { width: 1, color: "$line" }, radius: 999,
+      padding: { top: 4, end: 13, bottom: 4, start: 13 }, text: { color: "$ink", size: 14, weight: "600" },
+    },
+    ".callout-miss": {
+      background: "#2a1214e6", border: { width: 1, color: "$danger" }, radius: 999,
+      padding: { top: 6, end: 16, bottom: 6, start: 16 }, text: { color: "$danger", size: 15.5, weight: "700" },
+    },
     label: { text: { color: "$ink" } },
     paragraph: { text: { color: "$ink" } },
     checkbox: {

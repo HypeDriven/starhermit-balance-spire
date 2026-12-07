@@ -1,0 +1,41 @@
+# Verify both foundation handoffs and their carried dimensions in portrait.
+# viewport 480x850@1
+until 450 =City Skyline
+frames 10
+touch =City Skyline
+until 350 =Three Spires
+save 00-city-picker
+touch =Three Spires
+frames 186
+touch =Drop
+frames 7
+expect HEIGHT1
+save 01-first-trim
+frames 101
+touch =Drop
+frames 45
+touch =Drop
+frames 7
+expect Spire 2 of 3
+expect Spire 2 starts at 1.821 × 1.854.
+save 02-foundation-handoff
+frames 145
+touch =Drop
+frames 120
+touch =Drop
+frames 104
+touch =Drop
+frames 7
+expect Spire 3 of 3
+expect Spire 3 starts at 1.642 × 1.854.
+save 03-foundation-handoff
+frames 104
+touch =Drop
+frames 149
+touch =Drop
+frames 11
+touch =Drop
+until 450 Spires completed: 3/3
+expect Height 9 / 9
+frames 12
+save 08-three-spires-results

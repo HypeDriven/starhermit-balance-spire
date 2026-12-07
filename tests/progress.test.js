@@ -12,8 +12,7 @@ const Migrate = require('../js/migrate.js');
 
 const ROOT = path.join(__dirname, '..');
 const plain = (o) => JSON.parse(JSON.stringify(o));
-function session() {
-  const store = new Map();
+function session(store = new Map()) {
   const ctx = { console, performance, localStorage: { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k) } };
   ctx.self = ctx;
   vm.createContext(ctx);
@@ -33,6 +32,74 @@ test('mergeProgress keeps the better value of every record', () => {
   assert.equal(m.perfectsTotal, 40);
   assert.deepEqual(m.achievements, { a: 5, b: 1 });
   assert.equal(m.tutorialDone, true);
+});
+
+test('daily goals sync independently and a new date starts empty', () => {
+  const { S } = session();
+  const m = S.mergeProgress({
+    dailyErrands: { '2026-12-02': { height: 6, streak: 1, finish: 0 } }
+  }, {
+    dailyErrands: { '2026-12-02': { height: 4, streak: 4, finish: 1 }, '2026-12-03': { height: 2 } }
+  });
+  assert.deepEqual(plain(m.dailyErrands), {
+    '2026-12-02': { height: 6, streak: 4, finish: 1 }, '2026-12-03': { height: 2 }
+  });
+  assert.equal(m.dailyErrands['2026-12-04'], undefined);
+});
+
+test('city footprint follows the latest run while silhouettes follow greatest height', () => {
+  const { S } = session();
+  const tall = { height: 8, score: 300, slabs: [{ w: 901, d: 1220 }] };
+  const short = { height: 7, score: 510, slabs: [{ w: 2000, d: 2000 }] };
+  const first = { cityRecord: tall, chaseRecord: short, cityFootprint: { w: 901, d: 1220, at: 10 } };
+  const second = { cityRecord: short, chaseRecord: tall, cityFootprint: { w: 590, d: 977, at: 11 } };
+  const result = plain(S.mergeProgress(first, second));
+  assert.deepEqual(result.cityRecord, tall);
+  assert.deepEqual(result.chaseRecord, tall);
+  assert.deepEqual(result.cityFootprint, second.cityFootprint);
+});
+
+test('eligible weekend win unlocks Moonstone and material selection survives reopening', () => {
+  const { S, store } = session();
+  const C = require('../js/content.js');
+  const R = require('../js/rules.js');
+  const weekend = C.weekendInfo('2026-12-05').cfg;
+  const moonstone = C.MATERIALS.find((item) => item.id === 'moonstone');
+  let ms = 0;
+  S.setClock(() => ms);
+  function finish(spendSpare) {
+    S.startRound(weekend, { mode: 'event' });
+    S.startCountdown();
+    ms += 2251;
+    const start = ms;
+    S.update();
+    assert.equal(S.round.phase, 'active');
+    if (spendSpare) {
+      const s = S.round.state;
+      let missTick = 1;
+      while (Math.abs(R.slabPosAt(s.cfg, s.pending, 1, missTick)) < 2050) missTick++;
+      ms = start + (missTick + 0.125) * 1000 / 60;
+      S.drop();
+      assert.equal(S.round.state.misses, 1);
+    }
+    for (let i = 0; i < weekend.goalHeight && !S.round.state.terminal; i++) {
+      const target = R.hint(S.round.state).window.startTick;
+      ms = start + (target + 0.125) * 1000 / 60;
+      S.drop();
+    }
+    assert.equal(S.round.state.terminal?.won, true);
+  }
+  assert.equal(S.chooseMaterial('copper'), false);
+  finish(true);
+  assert.equal(S.materialUnlocked(moonstone), false);
+  assert.equal(S.chooseMaterial('copper'), false);
+  finish(false);
+  assert.equal(S.chooseMaterial('copper'), true);
+  assert.equal(S.materialUnlocked(moonstone), true);
+  assert.equal(S.chooseMaterial('moonstone'), true);
+  const reopened = session(store).S;
+  assert.equal(reopened.progress.material.id, 'moonstone');
+  assert.equal(reopened.materialUnlocked(moonstone), true);
 });
 
 test('a browser-build cloud save converts; damaged or other documents do not', () => {

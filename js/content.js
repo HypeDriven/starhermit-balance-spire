@@ -125,7 +125,7 @@
       base: { w: 1.7, d: 1.7 }, speed: 2.2, speedRamp: 0.05, goalHeight: 14, eps: 80,
       dropLimit: 14, timeLimitSec: 60, par: { drops: 14, timeSec: 55 }, lives: 1,
       mechanics: { undo: false, hint: false }, endless: false, theme: 'night',
-      intro: '14 perfect-required drops inside one minute. No room to breathe.' },
+      intro: 'Place 14 slabs in 14 drops inside one minute. No room to breathe.' },
     { id: 'c5', name: 'Marathon Course', seed: 805, kind: 'challenge',
       base: { w: 1.6, d: 1.6 }, speed: 2.2, speedRamp: 0.06, goalHeight: 40, eps: 70,
       dropLimit: 52, timeLimitSec: 0, par: { drops: 43, timeSec: 300 }, lives: 2,
@@ -135,7 +135,17 @@
       base: { w: 1.5, d: 1.5 }, speed: 2.6, speedRamp: 0.07, goalHeight: 24, eps: 45,
       dropLimit: 28, timeLimitSec: 150, par: { drops: 25, timeSec: 140 }, lives: 1,
       mechanics: { undo: false, hint: false }, endless: false, theme: 'night',
-      intro: 'Drop limit, time limit, hairline window, no assists. The full test.' }
+      intro: 'Drop limit, time limit, hairline window, no assists. The full test.' },
+    { id: 'circle-pass', name: 'Circle Pass', seed: 807, kind: 'challenge',
+      base: { w: 2, d: 2 }, speed: 2.15, speedRamp: 0.04, goalHeight: 5, eps: 105,
+      dropLimit: 8, timeLimitSec: 0, par: { drops: 5, timeSec: 60 }, lives: 3,
+      motion: 'orbit', mechanics: { undo: false, hint: true }, theme: 'aurora',
+      intro: 'Follow the circle to the landing marker. Drop when the slab crosses it.' },
+    { id: 'keystone', name: 'Keystone', seed: 808, kind: 'challenge',
+      base: { w: 2, d: 2 }, speed: 1.5, speedRamp: 0.03, goalHeight: 6, eps: 110,
+      dropLimit: 8, timeLimitSec: 0, par: { drops: 6, timeSec: 65 }, lives: 3,
+      keystoneEvery: 2, mechanics: { undo: false, hint: true }, theme: 'dusk',
+      intro: 'Gold keystones must land perfectly. An off-centre keystone spends a spare slab.' }
   ].map(function (c) { c.version = CONTENT_VERSION; return c; });
 
   // ---------- practice presets ----------
@@ -166,6 +176,56 @@
     mechanics: { undo: false, hint: false }, endless: true, theme: 'night',
     intro: 'The tower rises until a slab sails past. Play for height and precision.'
   };
+
+  var CITY = {
+    id: 'city', version: CONTENT_VERSION, seed: 961, kind: 'city', name: 'City Skyline',
+    base: { w: 2, d: 2 }, speed: 1.48, speedRamp: 0.04, goalHeight: 0, eps: 110,
+    dropLimit: 0, timeLimitSec: 0, lives: 1,
+    mechanics: { undo: true, hint: true }, endless: true, theme: 'dawn',
+    intro: 'Raise a spire beside your tallest. Save your final footprint to continue another run.'
+  };
+  var DISTRICT = {
+    id: 'district', version: CONTENT_VERSION, seed: 962, kind: 'city', name: 'Three Spires',
+    base: { w: 2, d: 2 }, speed: 1.48, speedRamp: 0.055, goalHeight: 9, eps: 115,
+    district: 3, dropLimit: 13, timeLimitSec: 0, par: { drops: 10, timeSec: 85 }, lives: 3,
+    mechanics: { undo: true, hint: true }, endless: false, theme: 'day',
+    intro: 'Build three short spires. Each new foundation keeps the previous top’s dimensions.'
+  };
+  var MATERIALS = [
+    { id: 'limestone', color: null, glow: null, perfects: 0 },
+    { id: 'copper', color: 0xc78261, glow: 0xffc088, perfects: 8 },
+    { id: 'jade', color: 0x61a989, glow: 0xb2ffe0, perfects: 30 },
+    { id: 'amethyst', color: 0x927fc2, glow: 0xded0ff, perfects: 80 },
+    { id: 'moonstone', color: 0x91b4d8, glow: 0xbdeaff, event: true }
+  ];
+  var ERRANDS = [
+    { id: 'height', target: 6 },
+    { id: 'streak', target: 4 },
+    { id: 'finish', target: 1 }
+  ];
+
+  function cityConfig(footprint) {
+    return footprint ? Object.assign({}, CITY, { foundationMu: { w: footprint.w, d: footprint.d } }) : CITY;
+  }
+
+  // Saturday and Sunday share Saturday's date, seed, and reward. The next
+  // event date is available for the preview even during the week.
+  function weekendInfo(date) {
+    var dayMs = 86400000;
+    var ms = Date.parse(date + 'T00:00:00Z');
+    var weekday = new Date(ms).getUTCDay();
+    var open = weekday === 0 || weekday === 6;
+    var saturday = utcDateString(ms + (weekday === 0 ? -1 : 6 - weekday) * dayMs);
+    var cfg = {
+      id: 'weekend-' + saturday, version: CONTENT_VERSION, kind: 'event',
+      name: 'Moonstone Weekend', seed: RNG.hashString('balance-spire-weekend-v1-' + saturday), date: saturday,
+      base: { w: 2, d: 2 }, speed: 1.6, speedRamp: 0.035, goalHeight: 6, eps: 110,
+      dropLimit: 9, timeLimitSec: 0, par: { drops: 6, timeSec: 75 }, lives: 3,
+      mechanics: { undo: false, hint: true }, endless: false, theme: 'night',
+      intro: 'Reach six slabs without spending a spare slab to earn Moonstone.'
+    };
+    return { open: open, saturday: saturday, cfg: cfg };
+  }
 
   // ---------- daily ----------
   // One immutable ruleset per UTC day, derived purely from the date string.
@@ -255,6 +315,12 @@
     CHALLENGES: CHALLENGES,
     PRACTICE: PRACTICE,
     SCORE_CHASE: SCORE_CHASE,
+    CITY: CITY,
+    DISTRICT: DISTRICT,
+    MATERIALS: MATERIALS,
+    ERRANDS: ERRANDS,
+    cityConfig: cityConfig,
+    weekendInfo: weekendInfo,
     ACHIEVEMENTS: ACHIEVEMENTS,
     dailyConfig: dailyConfig,
     utcDateString: utcDateString,

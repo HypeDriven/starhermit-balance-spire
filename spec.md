@@ -1,6 +1,6 @@
 # Balance Spire — Game Design Document (running spec)
 
-Balance Spire is a one-input timing game: a luminous stone slab slides back and forth above a tower, you drop it, whatever hangs over the edge is sheared off, and the next slab arrives on the other axis over the narrower footprint. This document describes the game as it ships today. Anything not yet true of the code is confined to "Design intent not yet implemented".
+Balance Spire is a one-input timing game. Drop a moving stone slab onto the tower. A perfect keeps the footprint and extends the streak. An ordinary off-centre drop shears away the overhang, leaving a smaller target for the next slab.
 
 ## 1. Overview
 
@@ -9,7 +9,7 @@ Balance Spire is a one-input timing game: a luminous stone slab slides back and 
 | Pitch | Drop sliding slabs dead-centre to raise a glowing stone spire; every miss narrows the next landing. |
 | Genre | Timing / stacking, single player, asynchronous ranked comparison. |
 | Session | 1–3 minutes per journey stage; 2–6 minutes for a daily, challenge or endless run. |
-| Platforms | A StarHermit engine script game (engine 1.55.0, `engine.minor=55`): natively in the StarHermit client and in desktop and mobile browsers on the engine's web runtime, from one package. |
+| Platforms | A StarHermit engine script game (engine 1.58.0, `engine.minor=58`): natively in the StarHermit client and in desktop and mobile browsers on the engine's web runtime, from one package. |
 | Rendering | `starhermit:scene` (the three.js model) for the spire, `starhermit:ui` for the HUD, tray and screens, `starhermit:draw` for the title's key art. |
 | Determinism | Integer milli-units, 60 ticks/s, closed-form slab motion, seeded PRNG; the round clock is the runtime's fixed steps; every ranked run keeps a replayable command log. |
 
@@ -28,7 +28,7 @@ File map (all in the package unless marked dev; `.starhermitignore` leaves out `
 | `native/platform.ts` | Engine save (progress) with the browser build's cloud save migrated, game settings with the old account keys migrated, device boards, score posting, invite link, profile names. |
 | `native/i18n.ts`, `native/style.ts` | Locale from the runtime's interface language; registers `assets/ui-style.json` and the theme. |
 | `js/rng.js`, `js/rules.js`, `js/content.js`, `js/session.js` | Unchanged pure game logic (UMD), shared with the Node tests: PRNG, rules engine, versioned content, round runner (its clock injectable with `setClock`). |
-| `assets/strings.json` | Every player-facing string in the nine locales (game strings, content names), for the engine's `strings`; account and leaderboard lines are the engine's `starhermit.*` strings. |
+| `assets/l10n/strings/` | Game strings and content names for all 52 supported locales. The test monolith lives in `assets/strings.json`. Account and leaderboard lines come from the engine. |
 | `js/migrate.js` | What the browser build left in the account: its cloud-save document and settings keys, as the engine client takes them over. |
 | `assets/ui-style.json` | `tools/ui-style.css` converted by `starhermit css` (`npm run css`). |
 | `assets/title-backdrop.webp`, `assets/slab-stone.webp` | Title key art; limestone grain on slabs. |
@@ -44,7 +44,7 @@ File map (all in the package unless marked dev; `.starhermitignore` leaves out `
 
 **One press, total honesty.** There is exactly one gameplay verb (drop) and its consequence is decided by integer maths the player can learn: a perfect is `|offset| ≤ eps`, a trim keeps exactly the overlap, a miss is zero overlap. This rules in the hint band that shows the true window and a results table that sums to the total; it rules out hidden assists, rubber-banding, or cosmetic "near miss" forgiveness.
 
-**Calm pressure.** Difficulty comes from speed, window width, foundation width, drop limits and clocks — never from surprises. Slab motion is a triangle wave with constant amplitude, so rhythm is learnable. This rules out random speed spikes, moving targets, or obstacles.
+**Calm pressure.** Difficulty comes from speed, window width, foundation width, drop limits and clocks. Straight slides follow a triangle wave. Circle Pass traces a fixed circle with a marked crossing. Gold keystones warn the player before a drop.
 
 **Fair by construction.** Same seed, same commands, same tower, everywhere. Daily and score-chase runs carry a replayable command log (`server.js` can re-simulate it; the shipped client keeps boards locally). This rules out client-side timers as authority and rules in an inspectable seed on the setup screen.
 
@@ -104,16 +104,27 @@ Worked example (the golden test in `tests/rules.test.js`): seed 2026, 2×2 base,
 
 **Serialization.** `serialize/deserialize` (`STATE_VERSION 1`), `hashState` = FNV-1a of a stable-stringified state without events; `replay(cfg, commands)` rebuilds terminal state from a log.
 
+**Challenge geometry.** Circle Pass follows a circle tangent to the top slab's centre. A perfect requires both axis offsets inside the perfect tolerance. A trim keeps the rectangular intersection, which can cut both dimensions. Every second Keystone slab glows gold and rejects any off-centre placement outside the perfect tolerance, spending one spare slab. A replacement stays marked.
+
 ## 5. Modes and progression
 
 | Mode | Content | Ranked | Undo / hint | Ends when |
 |---|---|---|---|---|
 | Journey | 40 authored stages (`Content.JOURNEY`), next unlocks when the previous has ≥1 star | no | yes / yes | goal, miss (1 life unless stated), limit, clock |
-| Daily | one ruleset per UTC day (`dailyConfig`) | yes | no / yes | goal or loss |
+| Daily | one ruleset per UTC day (`dailyConfig`), with three errands | yes | no / yes | goal or loss |
 | Practice | Calm (goal 12, 3 lives), Steady (18, 2), Swift (24, 1), Endless rehearsal | no | yes / yes | goal or miss |
-| Challenge | Perfect Ten, Ninety Seconds, Hairline, One Breath, Marathon Course, Grand Constraint | no | no / varies | per card |
-| Score chase | `Endless Spire`: 1.8 base, speed 1.8 + 0.05/level, eps 80, one life, seed 950 | yes | no / no | first miss |
+| Challenge | Perfect Ten, Ninety Seconds, Hairline, One Breath, Marathon Course, Grand Constraint, Circle Pass, Keystone | no | no / varies | per card |
+| Score chase | `Endless Spire`: 1.8 base, speed 1.8 + 0.05/level, eps 80, one life, seed 950, with a personal height outline | yes | no / no | first miss |
+| City Skyline | Fresh or continued endless spire, with the city's tallest spire alongside | no | yes / yes | first miss or leaving |
+| Three Spires | A district of three 3-slab spires, with inherited dimensions and one cumulative score | no | yes / yes | all three spires or loss |
+| Moonstone Weekend | One shared seed on Saturday and Sunday UTC | no | no / yes | six slabs or loss |
 | Learn | 5 lessons with goals: place 3, 2 perfects, place 4 after trims, win 6-high within 10 drops, perform an undo | no | per lesson | goal met (round continues until you leave or lose) |
+
+The three daily errands track the highest qualified count across completed attempts for that UTC date. Reach six slabs, land four consecutive perfect drops, and place the goal slab perfectly. They leave the seeded ranked rules and score intact.
+
+City stores two independent values. The outline follows the tallest completed attempt, with score breaking height ties. Continue starts a fresh-height attempt with the footprint from the last attempt that placed a slab. District progress counts across all three spires, and prior spires stay visible beside the active one. Score Chase keeps its own outline derived from its tallest recorded attempt.
+
+Slab Materials equips Limestone, Copper, Jade, Amethyst or Moonstone. Limestone is available immediately, and Copper, Jade and Amethyst require 8, 30 and 80 lifetime perfect drops. Moonstone is a permanent reward for reaching six slabs in the weekend event without spending a spare. A weekday preview shows the next Saturday. Selection only changes slab colours.
 
 Journey curve: base width 2.0 → 1.2 units, speed 1.1 → 3.1 u/s, ramp 0 → 0.08, goal 8 → 32 slabs, eps 140 → 40 mu. Drop limits start at stage 8, the clock at 15, spare slabs at 13/23/37. Mastery stages 10, 20, 30, 40 combine every mechanic seen so far and set the theme. Themes rotate with progress: First Light (1–9), High Noon (10–14), Ember Skyline (15–19), Starlit Hour (20–24), Aurora Veil (25–29), then cycling.
 
@@ -128,11 +139,12 @@ Actions are declared in `starhermit.txt`; players rebind keys and pads in the ru
 | Action | Keys (default) | Gamepad (default) | Touch / pointer | Feedback |
 |---|---|---|---|---|
 | `drop` | Space, Enter, Numpad Enter | South (A) | tap the playfield (< 500 ms, < 24 px travel) or the tray's Drop | `ack` click, then `place`/`perfect`/`trim`/`miss` clip + caption, vibration 12/30 ms (miss 60 ms), announcement |
-| `hint` | H | North (Y) | tray Hint | `hint` ping, band flashes 1.6 s |
+| `hint` | H | North (Y) | tray Hint | `hint` ping, latches glowing full-axis rail & band for the current slab (toggleable) |
 | `undo` | U | West (X) | tray Undo | `undo` whoosh, tower rebuilds |
 | `pause` | P | Start | tray Pause | `pause` hush, pause screen; P again resumes |
 | `back` | Escape | East (B) | Back buttons | pauses a round, resumes from the pause screen, backs out of settings, help, board, setup and mode select |
 | `camera` | C | Right stick press | — | refocus, announced |
+| `restart` | R | Select | Restart / Retry buttons | quick restart with 1-beat countdown |
 
 Input locking: drops reach the rules only while `round.phase === 'active'` and no screen is open, so Space/Enter never fire from a focused menu button; a drop clears UI focus first. Hold-to-confirm delays a drop 180 ms and ignores repeats while armed. A pointer press right after a touch is ignored (one tap, one drop). Menus take keyboard (Tab, arrows, Enter, Escape), pad (D-pad/stick, South, East), pointer and touch through `starhermit:ui`; each screen focuses its first control when it opens. Backgrounding the window or tab (`onSuspend`) pauses the round and saves a snapshot. The tray and Keyboard help card show the effective keys (`bindingLabel`, normalized between native codes and browser keys).
 
@@ -150,8 +162,8 @@ boot → title → mode-select → setup ─start→ countdown → play ↔ paus
 
 - **Title**: over the authored dawn skyline (`assets/title-backdrop.webp`, drawn cover-fit under a dark scrim): title, tagline, Play, a Daily / Journey / Learn row, a How to play / Leaderboards / Settings row (rows wrap on narrow windows), Sign in with StarHermit for guests (the runtime's sign-in), Invite a friend when signed in (copies the invite link), the progress line and the account line.
 - **Mode select**: six cards (two columns when they fit) with live status. **Setup**: info panel (ranked/assists/length; for daily the seed and constraints), the paged stage list (up to 8 rows a page, fewer on a short window so the page never scrolls; locked stages disabled, the current one outlined), pager, Start (daily, score chase) and Back.
-- **Play**: HUD top (objective and stage; Height / Score / Streak, plus Drops left, Time, Spare slabs when the ruleset uses them), countdown numeral, caption strip above the tray, the toast under the HUD, the action tray bottom-centre.
-- **Paused**: Resume, Settings, How to play, Restart round, Leave round (danger). **Results**: heading, headline with height and stars, six-row score table plus total, progress line, device-board rank, StarHermit leaderboard line (signed in), achievement badges, Retry / Next stage / Modes.
+- **Play**: HUD top (objective and stage; Height / Score / Streak, plus Drops left, Time, Spare slabs when the ruleset uses them; stays visible through the 0.55 s end-of-round settle beat), countdown numeral (press Drop or tap during countdown to begin immediately; Retry/R uses a crisp 1-beat countdown), unified eye-level placement callout above the spire (gold on perfects/wins, coral on misses, clean on trims, without duplicating the bottom caption), caption strip above the tray for non-callout cues, toast under the HUD, and the action tray bottom-centre (omitting disallowed assists, disabling Undo until a slab can be taken back, and placing Drop on the right thumb edge by default on narrow portrait screens — reversed by Left-handed tray).
+- **Paused**: Resume, Settings, How to play, Restart round, Leave round (danger). **Results** (opened after a brief 0.55 s settle beat on win or miss so the win shockwave or falling missed slab plays out; immediate on resign; `Esc`/East returns to Mode Select): heading, headline with height and stars, score table omitting inapplicable zero win-bonus rows on losses/endless runs plus total, progress line, device-board rank, StarHermit leaderboard line (signed in), achievement badges, Retry / Next stage / Modes.
 - **Settings**: Audio (captions) and Controls & access (left-handed tray, hold-to-confirm, perfect-window marker, haptics, Replay tutorial) fieldsets, a button to the runtime's Options (sound, graphics, language, controls, accessibility), Done. **Help** (six cards), **Leaderboard** (this device's score chase, then today's daily).
 
 Layout (`native/screens.ts`, by the window's logical size in the safe area): screens centre their content and scroll when taller than the window. Wide (≥ 1024 px) widens the HUD margins. Phones (≤ 640 px) stack the HUD's two boxes, stretch the tray edge to edge with equal-width buttons (Drop 1.25 shares) and hide the key hints. Short landscape (≤ 480 px tall) pins the tray as a column at the right. The HUD also stacks whenever its two boxes would not fit one row (long translations). Buttons are ≥ 44 logical px. The runtime's interface size and text size scale everything.
@@ -170,22 +182,22 @@ Layout (`native/screens.ts`, by the window's logical size in the safe area): scr
 | Starlit Hour | 0c1026 | 2a3454 | 2a3050 | 9a94a8 | 6a6478 | 9fc8ff | 161a30 | 0e1020 | 8fb0e8 |
 | Aurora Veil | 0e2430 | 2a6a5a | 2a5058 | a4b0ac | 6e7c78 | 9fffd0 | 142a30 | 0c1a1e | a0f0d0 |
 
-**Shape language.** Everything is a rectangular block: slabs are 1 × 0.42 × 1 boxes scaled to their footprint, the skyline is 56 instanced boxes (24 with plain detail) on a ring 16–38 units out, the ground a wide stone cylinder. With detailed scenes the slabs are bevelled (rounded boxes, 0.035 radius) with a light clearcoat, the skyline sides carry procedural lit windows in the theme glow, and a thin luminous inlay ring circles the plinth top. The moving slab is the only object with an outline (edge lines) and the strongest emissive; perfect slabs keep a 0.45 emissive glow, ordinary ones 0.12. UI corners are 12 px, pills for badges and toasts.
+**Shape language.** Everything is a rectangular block: slabs are 1 × 0.42 × 1 boxes scaled to their footprint with subtle alternating/ascending tonal course shading, the skyline is 40–96 instanced boxes grounded below the horizon, the ground a stepped stone cylinder dais with concentric luminous inlay rings. With detailed scenes the slabs are bevelled (rounded boxes, 0.035 radius) with a light clearcoat, the skyline sides carry procedural lit windows in the theme glow. The moving slab is the only object with an outline (edge lines) and the strongest emissive; perfect slabs keep a 0.45 emissive glow, ordinary ones 0.12. When hints are active, the extended hint band and top-slab target frame shimmer gold as the moving slab crosses the perfect window. UI corners are 12 px, pills for badges and toasts.
 
-**Hero.** The tower and its hovering slab, framed by a 38° perspective camera 13.5 units back and 6.2 units up, looking 0.9 units below a target that climbs `0.42` per level once the tower passes four slabs. ACES tone mapping at exposure 1.05, sRGB output, hemisphere fill (theme skyBot over `#3a3450`) and a warm theme key at intensity 1.5 casting soft shadows (the engine's view-based directional shadow, aimed at the tower's middle), a cool rim light from behind on detailed scenes, linear fog from 24 to 90 units in the theme's fog colour. Detailed scenes replace the flat sky colour with a gradient dome (skyTop above, skyBot haze at the horizon, a deep dusk tone below it, a soft glow toward the key light).
+**Hero.** The tower and its hovering slab, framed by a 38° perspective camera at a symmetric 42° three-quarter corner angle 13.5 units back (pulling further back on narrow portrait screens so full X and Z slab swings remain inside the viewport) and 6.2 units up, looking 0.9 units below a target that climbs `0.42` per level once the tower passes four slabs. ACES tone mapping at exposure 1.05, sRGB output, hemisphere fill (theme skyBot over `#3a3450`) and a warm theme key at intensity 1.5 casting soft shadows (the engine's view-based directional shadow, aimed at the tower's middle), a cool rim light from behind on detailed scenes, linear horizon fog from 26 to 90 units in the theme's horizon colour. All tiers render the gradient sky dome (skyTop above, skyBot haze at the horizon, a deep dusk tone below it, a soft glow toward the key light), grounded skyline silhouettes extending below the horizon, the plinth inlay ring, and a clipped 2D overlap shadow on the top slab beneath the moving slab.
 
-**Graphics.** The runtime's Options › Graphics owns the choice (Auto or one of ten levels), render scale, pixel-ratio cap, adaptive resolution, the frame-rate limit and readout. `native/quality.ts` takes the engine-owned effects from the frame's level (`levelSettings()`, the table every StarHermit game reads): key-light shadows in the browser build's fitted box at the level's shadow-map size (none at quantum), GTAO contact darkening (`renderer.ao`, the level's resolution and samples), bloom limited to emissive highlights (`renderer.bloom` at the level's resolution, threshold 0.92: the moving slab, perfect-slab glows, the plinth inlay), a display-space colour grade with vignette (`renderer.grade`) and the level's anti-aliasing (`renderer.antialias`). It maps the level's quality tier to the browser build's four presets for the art: image-based lighting from three.js's `RoomEnvironment(renderer)` prefiltered by `PMREMGenerator.fromScene` (the stones and ground carry it as their envMap at the browser build's intensities), particles (off; stars and trim debris; plus rising glow motes), scene detail (plain boxes and flat sky, or the bevelled clearcoat slabs, WGSL gradient sky dome, lit skyline and rim light) and sky motion (drifting bands, twinkling stars, rising motes, a breathing glow on the moving slab; frozen by the runtime's Reduced motion). A tier change applies live.
+**Graphics.** The runtime's Options › Graphics owns Auto and Custom graphics modes, render scale, pixel-ratio cap, adaptive resolution, the frame-rate limit and readout. `native/quality.ts` takes the engine-owned effects from the frame's level (`levelSettings()`, the table every StarHermit game reads): key-light shadows in the browser build's fitted box at the level's shadow-map size (none at quantum), GTAO contact darkening (`renderer.ao`, the level's resolution and samples), bloom limited to emissive highlights (`renderer.bloom` at the level's resolution, threshold 0.92: the moving slab, perfect-slab glows, the plinth inlay), a display-space colour grade with vignette (`renderer.grade`) and the level's anti-aliasing (`renderer.antialias`). It maps the level's quality tier to the browser build's four presets for the art: image-based lighting from three.js's `RoomEnvironment(renderer)` prefiltered by `PMREMGenerator.fromScene` (the stones and ground carry it as their envMap at the browser build's intensities), particles (off; stars and trim debris; plus rising glow motes), scene detail (plain boxes and flat sky, or the bevelled clearcoat slabs, WGSL gradient sky dome, lit skyline and rim light) and sky motion (drifting bands, twinkling stars, rising motes, a breathing glow on the moving slab; frozen by the runtime's Reduced motion). A tier change applies live. Custom starts at the current tier and can reduce its shadows, anti-aliasing, ambient occlusion, bloom and colour grading.
 
 | Preset (tier) | Slab material | Slab mesh | Skyline buildings | Stars (low particles = 40 %) | Motes | Debris pool |
 |---|---|---|---|---|---|---|
-| Low | Lambert | plain box | 16 | 250 | 0 | 4 |
-| Balanced | Standard | rounded box, 2 bevel segments | 40 | 400 | 30 | 8 |
+| Low | Lambert | plain box | 40 | 250 | 0 | 4 |
+| Balanced | Standard | rounded box, 2 bevel segments | 48 | 400 | 30 | 8 |
 | High | clearcoat Physical | rounded box, 2 segments | 56 | 600 | 70 | 12 |
 | Ultra | clearcoat Physical | rounded box, 4 segments | 96 | 1200 | 140 | 16 |
 
 **Typography.** `system-ui`; title 4 rem (2.2 rem on phones and short landscape) in accent with a soft glow; HUD labels 0.68 rem uppercase tracked; tabular numerals for all counters; countdown numeral 9 rem (4 rem compact) weight 800.
 
-**Motion.** Camera rise uses a critically damped spring (k = 10) driven by frame dt, interruptible; trims add a shake of at most 0.06 units, misses 0.08, decaying at `0.02^dt`; perfect placement flashes the top slab's emissive to 1.2 (2.2 on win) and eases back over 0.8 s; trimmed pieces are pooled debris (cap 12) that fall under 9.8 u/s² and tumble. The runtime's Reduced motion snaps the camera, removes shake and debris rotation, freezes the ambient sky/star/mote/slab-glow animation and the UI's transitions; event timing and the hint band are unchanged.
+**Motion.** Camera rise uses a critically damped spring (k = 10) driven by frame dt, interruptible; trims add a shake of at most 0.06 units, misses 0.08, decaying at `0.02^dt`; perfect placement flashes the top slab's emissive to 1.2 (2.2 on win) easing back over 1.1 s and launches an expanding luminous perimeter ring; trimmed overhangs and missed/rejected slabs are pooled debris (4–16 by tier, active on all tiers) that hop outward, fall under 9.8 u/s² and tumble into the mist. The runtime's Reduced motion snaps the camera, removes shockwave ring, shake and debris rotation, freezes the ambient sky/star/mote/slab-glow animation and the UI's transitions; event timing and the hint band are unchanged.
 
 **Authored visual assets the design calls for.** Cover art (`coverart.png`), a title backdrop (`assets/title-backdrop.webp`), a limestone grain for slabs (`assets/slab-stone.webp`), the PNG icon. No character art and no 3D model: the hero prop is procedural geometry by design.
 
@@ -219,7 +231,7 @@ SFX event table (source for `sfx/manifest.txt`; event ids are keys of `SAMPLE_BY
 
 ## 10. Localization
 
-Nine locales ship for all player-facing text: **en-US, en-GB, es-419, es-ES, de-DE, fr-FR, fr-CA, pt-BR, it-IT** (`assets/strings.json`: screens, HUD, setup, results, help, boards, announcements, captions, refusal reasons, content names and texts, the account and leaderboard lines). `content.js` keeps English data; the client looks names up by id. The language is the runtime's interface language (`preferences().language`: the player's choice in Options › Language, else the account's or device's), mapped to the nearest shipped locale (`es-MX → es-419`, `en-AU → en-GB`, `fr → fr-FR`, `pt-PT → pt-BR`) and applied live: every screen re-renders in the new language next frame, the round and the scene untouched. en-GB uses "centre"; es-ES says "Intro"; fr-CA uses "pointage". Long labels wrap (paragraphs) and the HUD stacks when a translation does not fit one row.
+All 52 supported locale tables ship with the game. The engine resolves the interface language and loads the matching tables. Language changes apply during play. Long labels wrap and the HUD stacks when a translation does not fit one row.
 
 ## 11. Accessibility
 
@@ -291,7 +303,6 @@ QA bar: the first stage's intro is toasted and announced before play; every scre
 
 ## Design intent not yet implemented
 
-- Gate themes by `unlockStars` and surface unlocks on the results screen.
 - Shared (cross-player) daily and score-chase boards.
 - Resume Learn lessons from snapshots.
 
@@ -305,9 +316,9 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 Cosmetic particle emitters use native GPU particles with automatic CPU fallback on devices or graphics tiers without GPU particle support.
 
-## Engine 1.55.0
+## Engine 1.58.0
 
-Browser play uses the StarHermit 1.55.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the StarHermit 1.58.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Detailed graphics tiers with shadows enable contact-hardening directional shadows (`shadow.penumbra`) on the key light so resting slab seams stay crisp while hovering slabs cast softer shadows. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 
@@ -321,4 +332,4 @@ Higher graphics tiers use native per-object motion blur for moving pieces and ef
 
 On engine 1.53.0 and later, browser play through WebGL 2 compiles a frame's shader programs together and holds that frame until they are linked, blends skinned meshes in one pass, reuses the window pass's depth, and uses a hardware WebGL 2 context when WebGPU's adapter is software.
 
-On engine 1.55.0 (host API minor 55), slow devices get the engine's resolution and quality budget at the lowest graphics levels.
+On host API 1.56, Auto uses WebGPU timing when available. On untimed adapters it keeps resolution when lowering it does not improve frame pacing. The round clock still runs at 60 fixed steps per second.

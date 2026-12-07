@@ -1,0 +1,11 @@
+# viewport 390x844
+# Open the engine’s Graphics panel from the game’s language panel.
+until 300 Balance Spire
+frames 20
+key F2 2
+until 120 More settings
+touch =More settings
+until 150 =Graphics
+frames 45
+touch =Graphics
+until 150 Frame rate limit

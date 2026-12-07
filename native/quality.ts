@@ -58,8 +58,8 @@ const ART: Record<Preset, Art> = {
   ultra: { particles: "high", reflections: true, detailed: true, animated: true },
 };
 const BUDGETS: Record<Preset, Budget> = {
-  low: { stone: "lambert", bevel: 0, skyline: 16, stars: 250, motes: 0, debris: 4 },
-  balanced: { stone: "standard", bevel: 2, skyline: 40, stars: 400, motes: 30, debris: 8 },
+  low: { stone: "lambert", bevel: 0, skyline: 40, stars: 250, motes: 0, debris: 4 },
+  balanced: { stone: "standard", bevel: 2, skyline: 48, stars: 400, motes: 30, debris: 8 },
   high: { stone: "physical", bevel: 2, skyline: 56, stars: 600, motes: 70, debris: 12 },
   ultra: { stone: "physical", bevel: 4, skyline: 96, stars: 1200, motes: 140, debris: 16 },
 };

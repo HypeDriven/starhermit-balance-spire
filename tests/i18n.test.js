@@ -30,9 +30,15 @@ for (const c of C.CHALLENGES) { used.add('ch.' + c.id); used.add('chi.' + c.id);
 for (const c of C.PRACTICE) used.add('pr.' + c.id);
 for (const l of C.tutorialLessons()) { used.add('lt.' + l.id); used.add('lx.' + l.id); }
 for (const a of C.ACHIEVEMENTS) used.add('ach.' + a.key);
+for (const id of ['city', 'district', 'weekend']) {
+  used.add('spire.name.' + id);
+  used.add('spire.intro.' + id);
+}
+for (const material of C.MATERIALS) used.add('spire.stone.' + material.id);
+for (const errand of C.ERRANDS) used.add('spire.errand.' + errand.id);
 const vars = (s) => [...String(s).matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort().join(',');
 
-test('ships the nine StarHermit locales', () => assert.deepEqual(I.LOCALES, LOCALES));
+test('ships all supported StarHermit locales', () => assert.deepEqual(I.LOCALES, LOCALES));
 test('found the keys in code', () => assert.ok(used.size > 200, String(used.size)));
 for (const loc of LOCALES) {
   test(`${loc}: every used key, matching placeholders`, () => {

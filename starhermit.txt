@@ -12,8 +12,8 @@ cover=cover.jpg
 launch=index.html
 engine.api=1
 engine.entry=native/main.ts
-engine.version=1.55.0
-engine.minor=55
+engine.version=1.58.0
+engine.minor=58
 engine.pipelines=async
 engine.capabilities=platform,storage,clipboard
 engine.ray_tracing=auto
@@ -26,7 +26,9 @@ control.back=Escape | Back / pause
 control.undo=KeyU | Undo
 control.hint=KeyH | Hint
 control.camera=KeyC | Refocus camera
+control.restart=KeyR | Restart round
 engine.group.drop=Round
+engine.group.restart=Round
 engine.group.undo=Assists
 
 # Gamepad defaults for the same actions.
@@ -36,6 +38,7 @@ engine.gamepad.back=East
 engine.gamepad.undo=West
 engine.gamepad.hint=North
 engine.gamepad.camera=RightStickPress
+engine.gamepad.restart=Select
 
 # Game language (saved per player); Automatic follows the account/device.
 control.localization=F2 | Language

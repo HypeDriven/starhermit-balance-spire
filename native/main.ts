@@ -18,7 +18,7 @@ import { frame, levelSettings, onFixedUpdate, onQuit, onRender, onResume, onStar
 import { bindingLabel, onAction, onGesture, primaryPointer, vibrate } from "starhermit:input";
 import * as ui from "starhermit:ui";
 import { onPlayerChange, onSessionEnded } from "starhermit:platform";
-import { Content, RNG, Rules, Session, type Cfg, type Lesson, type Results, type Round, type RulesEvent, type State } from "./classic.ts";
+import { Content, RNG, Rules, Session, type Cfg, type Footprint, type Lesson, type Results, type Round, type RulesEvent, type State } from "./classic.ts";
 import * as audio from "./audio.ts";
 import { t } from "./i18n.ts";
 import * as platform from "./platform.ts";
@@ -27,7 +27,7 @@ import * as render from "./render.ts";
 import { drawScreens, loadBackdrop } from "./screens.ts";
 import { initStyles } from "./style.ts";
 
-export type ScreenName = "title" | "mode-select" | "setup" | "paused" | "results" | "settings" | "help" | "board";
+export type ScreenName = "title" | "mode-select" | "setup" | "materials" | "paused" | "results" | "settings" | "help" | "board";
 export interface SetupItem { cfg: Cfg; lesson?: Lesson | null; unlocked: boolean; label: string; right: string; current?: boolean }
 export interface LbLine { pending?: boolean; posted?: boolean; rank?: number | null }
 
@@ -44,9 +44,11 @@ export const app = {
   pendingSetup: null as { mode: string; cfg: Cfg } | null,
   results: null as (Results & { localRank: { rank: number; total: number } | null; lb: LbLine | null }) | null,
   boardDate: "",
-  caption: null as { text: string; until: number } | null,
+  caption: null as { text: string; until: number; perfect?: boolean } | null,
+  callout: null as { text: string; until: number; kind: "perfect" | "trim" | "miss" } | null,
+  resultsRevealAt: 0,
   countdown: "" as string,
-  hintFlashUntil: 0,
+  hintLatched: false,
   signedOut: false,
   focusNext: null as string | null,
 };
@@ -72,6 +74,7 @@ export function stageName(cfg: Cfg | null | undefined): string {
   if (cfg.kind === "practice") return t("pr." + cfg.id, null, cfg.name);
   if (cfg.kind === "score") return t("score.name", null, cfg.name);
   if (cfg.kind === "daily") return t("daily.name", { date: cfg.date ?? "" }, cfg.name);
+  if (cfg.kind === "city" || cfg.kind === "event") return t(`spire.name.${cfg.kind === "event" ? "weekend" : cfg.id}`, null, cfg.name);
   return cfg.name || "";
 }
 function stageIntro(cfg: Cfg): string {
@@ -80,6 +83,7 @@ function stageIntro(cfg: Cfg): string {
   if (cfg.kind === "challenge") return t("chi." + cfg.id, null, cfg.intro);
   if (cfg.kind === "score") return t("score.intro", null, cfg.intro);
   if (cfg.kind === "daily") return t("daily.intro", null, cfg.intro);
+  if (cfg.kind === "city" || cfg.kind === "event") return t(`spire.intro.${cfg.kind === "event" ? "weekend" : cfg.id}`, null, cfg.intro);
   return cfg.intro;
 }
 export const lessonTitle = (l: Lesson | null | undefined): string => (l ? t("lt." + l.id, null, l.title) : "");
@@ -91,6 +95,7 @@ export function achievementName(key: string): string {
 export const terminalText = (reason: string): string => t("why." + reason, null, reason);
 export const today = (): string => Content.utcDateString(Date.now());
 export const journeyDone = (): number => Object.keys(Session.progress.journeyStars).filter((k) => (Session.progress.journeyStars[k] ?? 0) > 0).length;
+export const footprintText = (size: Pick<Footprint, "w" | "d">): string => `${size.w / 1000} × ${size.d / 1000}`;
 
 /** A key name as the browser build's tray hints and Keyboard card showed it. */
 export function keyName(action: string): string {
@@ -112,7 +117,7 @@ export function toast(text: string): void {
   shownToast?.dismiss();
   const r = Session.round, inRound = !!r && r.phase !== "ended" && !app.screen, v = ui.viewport!();
   const narrow = v.widthClass === "compact" && !(v.orientation === "landscape" && v.heightClass === "compact");
-  shownToast = ui.toast!(text, { duration: 2.6, style: "toast", dismissible: false, announce: false, position: "top", offset: inRound ? (narrow ? 104 : 60) : 0 });
+  shownToast = ui.toast!(text, { duration: 2.6, style: "toast", dismissible: false, announce: false, position: "top", offset: inRound ? (narrow ? 132 : 72) : 0 });
 }
 function showCaption(text: string): void {
   if (!Session.settings.captions || !text) return;
@@ -140,11 +145,20 @@ export function openModes(): void { audio.unlock(); showScreen("mode-select"); }
 export function openHelp(): void { showScreen("help"); }
 export function openSettings(): void { showScreen("settings"); }
 export function openBoards(): void { app.boardDate = today(); showScreen("board"); }
+export function openMaterials(): void {
+  render.setTheme(themeFor(Content.JOURNEY[0]!).palette, null);
+  showScreen("materials");
+}
+export function refreshMaterialTheme(): void {
+  render.setTheme(themeFor(Content.JOURNEY[0]!).palette, null);
+}
 
 export function openSetup(mode: string): void {
   audio.unlock();
   app.setupMode = mode;
   fillSetup(mode, true);
+  const previewCfg = app.pendingSetup?.cfg ?? app.setupItems[0]?.cfg;
+  if (previewCfg) render.setTheme(themeFor(previewCfg).palette, null);
   showScreen("setup");
 }
 /** The setup screen's items for a mode; `fresh` also picks the starting page. */
@@ -165,10 +179,23 @@ export function fillSetup(mode: string, fresh = false): void {
   } else if (mode === "challenge") {
     list = Content.CHALLENGES.map((cfg) => ({
       cfg, unlocked: true, label: stageName(cfg),
-      right: (cfg.dropLimit ? t("setup.drops", { n: cfg.dropLimit }) + " " : "") + (cfg.timeLimitSec ? t("setup.secs", { n: cfg.timeLimitSec }) : ""),
+      right: [
+        cfg.goalHeight ? t("setup.goal", { n: cfg.goalHeight }) : "",
+        cfg.dropLimit ? t("setup.drops", { n: cfg.dropLimit }) : "",
+        cfg.timeLimitSec ? t("setup.secs", { n: cfg.timeLimitSec }) : "",
+      ].filter(Boolean).join(" · "),
     }));
   } else if (mode === "score") {
     app.pendingSetup = { mode: "score", cfg: Content.SCORE_CHASE };
+  } else if (mode === "city") {
+    list = [
+      { cfg: Content.CITY, unlocked: true, label: t("spire.fresh"), right: footprintText({ w: 2000, d: 2000 }) },
+      { cfg: Content.cityConfig(p.cityFootprint), unlocked: !!p.cityFootprint, label: t("spire.continue"), right: p.cityFootprint ? footprintText(p.cityFootprint) : "" },
+      { cfg: Content.DISTRICT, unlocked: true, label: stageName(Content.DISTRICT), right: t("setup.goal", { n: Content.DISTRICT.goalHeight }) },
+    ];
+  } else if (mode === "event") {
+    const weekend = Content.weekendInfo(today());
+    if (weekend.open) app.pendingSetup = { mode, cfg: weekend.cfg };
   } else if (mode === "learn") {
     list = Content.tutorialLessons().map((lesson) => ({ cfg: lesson.cfg, lesson, unlocked: true, label: lessonTitle(lesson), right: "" }));
   }
@@ -179,7 +206,7 @@ export function fillSetup(mode: string, fresh = false): void {
   }
 }
 export function setupHeading(mode: string): string {
-  return ({ journey: t("journey"), daily: t("daily"), practice: t("mode.practice"), challenge: t("mode.challenge"), score: t("mode.score"), learn: t("learn") } as Record<string, string>)[mode] ?? t("setup.title");
+  return ({ journey: t("journey"), daily: t("daily"), practice: t("mode.practice"), challenge: t("mode.challenge"), score: t("mode.score"), learn: t("learn"), city: t("spire.name.city"), event: t("spire.name.weekend") } as Record<string, string>)[mode] ?? t("setup.title");
 }
 export function setupInfo(mode: string): string {
   if (mode === "daily") {
@@ -190,21 +217,38 @@ export function setupInfo(mode: string): string {
       clock: cfg.timeLimitSec ? t("setup.dailyClock", { n: cfg.timeLimitSec }) : "",
     });
   }
+  if (mode === "city") return stageIntro(Content.CITY);
+  if (mode === "event") {
+    const weekend = Content.weekendInfo(today());
+    return weekend.open ? stageIntro(weekend.cfg) : t("spire.weekend.closed", { date: weekend.saturday });
+  }
   return t("setup." + mode);
 }
 
 function themeFor(cfg: Cfg): { palette: Record<string, number> } {
-  return Content.THEMES.find((th) => th.id === (cfg.theme || "dawn")) ?? Content.THEMES[0]!;
+  const theme = Content.THEMES.find((th) => th.id === (cfg.theme || "dawn")) ?? Content.THEMES[0]!;
+  const stone = Content.MATERIALS.find((item) => item.id === Session.progress.material.id && Session.materialUnlocked(item));
+  return stone?.color == null || stone.glow == null ? theme : { palette: { ...theme.palette, stone: stone.color, glow: stone.glow } };
+}
+
+function setupScene(cfg: Cfg): void {
+  const p = Session.progress;
+  const ghost = cfg.kind === "score" ? p.chaseRecord : cfg.id === Content.CITY.id ? p.cityRecord : null;
+  render.setComparison(ghost);
+  render.setTheme(themeFor(cfg).palette, RNG.derive(cfg.seed, RNG.STREAM_DECOR));
 }
 
 export function commitStart(setup: { mode: string; cfg: Cfg; lesson?: Lesson | null }): void {
   audio.unlock();
   Session.startRound(setup.cfg, { mode: setup.mode, lesson: setup.lesson ?? null });
-  render.setTheme(themeFor(setup.cfg).palette, RNG.derive(setup.cfg.seed, RNG.STREAM_DECOR));
+  setupScene(setup.cfg);
   Session.startCountdown();
   app.stack = [];
   showScreen(null, false);
   app.results = null;
+  app.resultsRevealAt = 0;
+  app.callout = null;
+  app.hintLatched = false;
   app.countdown = "";
   if (setup.lesson || setup.cfg.intro) announce(setup.lesson ? lessonText(setup.lesson) : stageIntro(setup.cfg), true);
   if (setup.lesson) toast(lessonTitle(setup.lesson) + " — " + lessonText(setup.lesson));
@@ -222,10 +266,13 @@ export function restartRound(): void {
   const r = Session.round;
   if (!r) return;
   Session.restart();
-  render.setTheme(themeFor(r.cfg).palette, RNG.derive(r.cfg.seed, RNG.STREAM_DECOR));
-  Session.startCountdown();
+  setupScene(r.cfg);
+  Session.startCountdown(true);
   app.stack = [];
   app.results = null;
+  app.resultsRevealAt = 0;
+  app.callout = null;
+  app.hintLatched = false;
   app.countdown = "";
   showScreen(null, false);
 }
@@ -253,13 +300,17 @@ export function doDrop(): void {
 export function doHint(): void {
   const h = Session.hint();
   if (!h) return;
-  audio.event("hint");
-  app.hintFlashUntil = now() + 1600;
-  announce(t("an.hint"));
+  app.hintLatched = !app.hintLatched;
+  if (app.hintLatched) {
+    audio.event("hint");
+    announce(t("an.hint"));
+  }
 }
 export function doUndo(): void { if (Session.undo()) audio.event("undo"); }
-export function canHint(): boolean { return !!Session.round?.cfg.mechanics.hint; }
-export function canUndo(): boolean { return !!Session.round?.cfg.mechanics.undo && !Session.isRanked(); }
+export function roundHasHint(): boolean { return !!Session.round?.cfg.mechanics.hint; }
+export function roundHasUndo(): boolean { return !!Session.round?.cfg.mechanics.undo && !Session.isRanked(); }
+export function canHint(): boolean { return roundHasHint(); }
+export function canUndo(): boolean { return roundHasUndo() && (Session.round?.undoStack?.length ?? 0) > 0; }
 
 export function pauseGame(): void {
   const r = Session.round;
@@ -284,8 +335,9 @@ function refocusCamera(): void {
 /** Perfect-window band: the timing-assist setting shows it where the ruleset allows hints; a hint flashes it. */
 function updateAssist(): void {
   const r = Session.round;
-  render.setHintVisible(!!(r && r.phase === "active" && !r.state.terminal && r.cfg.mechanics.hint &&
-    (Session.settings.timingAssist || now() < app.hintFlashUntil)));
+  const active = !!(r && r.phase === "active" && !r.state.terminal && r.cfg.mechanics.hint);
+  const pulsing = active && app.hintLatched;
+  render.setHintVisible(active && (Session.settings.timingAssist || pulsing), pulsing);
 }
 
 /** The concise board model the browser build's screen-reader mirror held. */
@@ -293,7 +345,8 @@ function mirror(state: State): string {
   const top = Rules.topSlab(state);
   return t("mirror", {
     h: Rules.height(state), goal: state.cfg.goalHeight || t("mirror.unlimited"),
-    axis: state.pending.axis.toUpperCase(), w: (Math.max(top.w, top.d) / 1000).toFixed(1), score: state.score.total,
+    axis: state.pending.axis === "orbit" ? t("spire.orbit") : state.pending.axis.toUpperCase(),
+    w: footprintText(top), score: state.score.total,
   });
 }
 
@@ -313,22 +366,47 @@ Session.on("countdown", (left) => {
 Session.on("state", (s, evs) => {
   const state = s as State;
   const events = evs as RulesEvent[];
+  app.hintLatched = false;
   render.syncState(state, 0);
   render.playEvents(events);
   audio.setMusicIntensity(state.streak);
   let polite = "";
   for (const e of events) {
     if (e.type === "place") {
-      audio.event(e.perfect ? "perfect" : "place");
+      if (e.perfect) {
+        audio.event("perfect");
+        app.caption = null; // unified in the eye-level golden callout above the spire
+        const pts = 35 + 5 * Math.max(0, state.streak - 1);
+        app.callout = { text: `${t("an.perfect", { n: state.streak })} · +${pts}`, until: now() + 1200, kind: "perfect" };
+      } else if (!events.some((event) => event.type === "trim")) {
+        audio.event("place");
+      }
       haptic(e.perfect ? 30 : 12);
       polite = e.perfect ? t("an.perfect", { n: state.streak }) : t("an.placed", { n: Rules.height(state) });
     } else if (e.type === "trim") {
-      audio.event("trim");
+      if (events.find((event) => event.type === "trim") === e) {
+        audio.event("trim");
+        app.caption = null; // avoid duplicate top callout + bottom caption on trims
+        const top = Rules.topSlab(state);
+        const kept = e.axis === "z" ? top.d : top.w;
+        const orig = kept + (e.size ?? 0);
+        const pct = orig > 0 ? Math.max(1, Math.min(99, Math.round((kept / orig) * 100))) : 0;
+        const label = t("cap.overhang trimmed");
+        const cap = label ? label[0]!.toUpperCase() + label.slice(1) : "";
+        app.callout = { text: pct > 0 ? `${cap} · ${pct}%` : cap, until: now() + 900, kind: "trim" };
+      }
     } else if (e.type === "miss") {
       audio.event("miss");
-      announce(t("an.missed") + ((e.livesLeft ?? 0) > 0 ? t("an.spare", { n: e.livesLeft! }) : ""), true);
+      app.caption = null;
+      const message = e.keystone && (e.livesLeft ?? 0) > 0 ? t("spire.keystone.miss") : t("an.missed");
+      app.callout = { text: message, until: now() + 1200, kind: "miss" };
+      announce(message + ((e.livesLeft ?? 0) > 0 ? t("an.spare", { n: e.livesLeft! }) : ""), true);
       haptic(60);
+    } else if (e.type === "district") {
+      polite = t("spire.district.handoff", { n: e.count!, size: footprintText(Rules.topSlab(state)) });
+      toast(polite);
     } else if (e.type === "undo") {
+      app.callout = null;
       polite = t("an.undone");
     }
   }
@@ -356,12 +434,23 @@ Session.on("results", (res) => {
   const r = res as Results;
   const s = r.state;
   app.results = { ...r, localRank: null, lb: null };
+  shownToast?.dismiss();
+  shownToast = null;
   audio.event(r.won ? "win" : "lose");
+  app.caption = null; // end-of-round callout + results screen carry the message cleanly
+  app.hintLatched = false;
   render.setHintVisible(false);
   const headline = resultsHeadline();
   announce(headline + t("an.total", { n: s.score.total }), true);
   app.stack = [];
-  showScreen("results", false);
+  if (s.terminal?.reason === "resigned") {
+    app.resultsRevealAt = 0;
+    showScreen("results", false);
+  } else {
+    // Brief settle beat so the player watches the missed slab fall or the win shockwave expand.
+    if (r.won) app.callout = { text: t("res.stands").trim(), until: now() + 700, kind: "perfect" };
+    app.resultsRevealAt = now() + 550;
+  }
   if (Session.isRanked()) {
     app.results.localRank = platform.recordRanked(Session.round!.mode, r.replay);
     // Signed in, the total also goes to the StarHermit high-score board.
@@ -392,6 +481,7 @@ onAction((e) => {
     case "drop":
       // Only while playing with no screen open, so it never fires from a focused menu button.
       if (active && !app.screen) { if (ui.focused()) ui.setFocus(null); doDrop(); }
+      else if (r?.phase === "countdown" && !app.screen) Session.skipCountdown();
       break;
     case "pause":
       if (active) pauseGame();
@@ -401,7 +491,8 @@ onAction((e) => {
       if (frame().frame === app.openedFrame) break;
       if (active) pauseGame();
       else if (paused && app.screen === "paused") resumeGame();
-      else if (app.screen === "settings" || app.screen === "help" || app.screen === "board" || app.screen === "setup" || app.screen === "mode-select") back();
+      else if (app.screen === "results") { app.stack = ["title"]; showScreen("mode-select", false); }
+      else if (app.screen === "settings" || app.screen === "help" || app.screen === "board" || app.screen === "setup" || app.screen === "mode-select" || app.screen === "materials") back();
       break;
     case "undo":
       if (active) doUndo();
@@ -412,6 +503,9 @@ onAction((e) => {
     case "camera":
       refocusCamera();
       break;
+    case "restart":
+      if (r && (active || paused || app.screen === "results")) restartRound();
+      break;
   }
 });
 
@@ -419,7 +513,10 @@ onAction((e) => {
 // leaves out presses the UI takes and the pointer platforms move with a finger.
 onGesture!((e) => {
   if (app.screen || ui.pointerOver()) return;
-  if (e.type === "tap") doDrop();
+  if (e.type === "tap") {
+    if (Session.round?.phase === "countdown") Session.skipCountdown();
+    else doDrop();
+  }
 }, { slop: 24 });
 
 // ------------------------------------------------------------------ boot and lifecycle
@@ -458,7 +555,7 @@ onStart(() => {
   // Resume an interrupted round (the last safe snapshot), paused.
   const resumed = Session.loadSnapshot();
   if (resumed) {
-    render.setTheme(themeFor(resumed.cfg).palette, RNG.derive(resumed.cfg.seed, RNG.STREAM_DECOR));
+    setupScene(resumed.cfg);
     render.syncState(resumed.state, 0);
     toast(t("toast.restored"));
     showScreen("paused", false);
@@ -490,13 +587,24 @@ onUpdate((dt) => {
   audio.update();
   const t0 = now();
   if (app.caption && t0 > app.caption.until) app.caption = null;
+  if (app.callout && t0 > app.callout.until) app.callout = null;
+  if (app.resultsRevealAt && t0 >= app.resultsRevealAt) {
+    app.resultsRevealAt = 0;
+    if (app.results && !app.screen) showScreen("results", false);
+  }
 });
 onRender(__l10nRender((alpha) => {
   interp = alpha;
   const r = Session.round;
-  if (r && r.state) {
+  const showSpire = !!r && !!r.state && (
+    !app.screen || app.screen === "paused" || app.screen === "results" ||
+    (r.phase === "paused" && (app.screen === "settings" || app.screen === "help"))
+  );
+  if (showSpire) {
     const a = r.phase === "active" ? Math.max(0, tickFloat(r) - r.state.tick) : 0;
     render.syncState(r.state, a);
+  } else if (app.screen === "materials") {
+    render.showMaterialPreview();
   } else render.clearRound();
   updateAssist();
   render.frame(frameDt);
