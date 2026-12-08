@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T07:00:57.784739+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-12-07T17:49:16.773393+00:00",
+    "coverArtUpdatedAt": "2026-12-08T14:49:38.461431+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-12-07T17:49:15.000061+00:00",
+      "deployedAt": "2026-12-08T14:49:36.69636+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.58.0",
+      "engineVersion": "1.59.0",
       "deployWarning": null
     },
     "description": "Time each sliding slab to build a taller tower, keeping your landings precise as the platform narrows.",
@@ -36,19 +36,19 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-12-07T17:49:16.900Z",
-  "sourceCommit": "0ddc823671c3288c96b43b1dee02912fe55bb7e9",
-  "bytesReceived": 2599957,
-  "archiveSha256": "824068b220d737005a69d26b049385e5cc5db8e2886b2623ab6dda6785644fd1",
+  "publishedAt": "2026-12-08T14:49:39.121Z",
+  "sourceCommit": "4c415966020cc596586431e37240bebb7c3cc537",
+  "bytesReceived": 2599937,
+  "archiveSha256": "587379721d9975a87db53e86523746328412f25dca5ca3286acf815a10bca4a4",
   "indexSha256": "f8a968fe30ce35654877c652ea33a4f53557a0b05f0226a4310151042bc5c468",
   "result": {
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 2599957,
+    "bytesReceived": 2599937,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.58.0",
+    "engineVersion": "1.59.0",
     "deployWarning": null
   },
   "liveVerification": {
