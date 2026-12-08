@@ -98,7 +98,7 @@ export async function startPlaytest({ persona, viewport, isMobile = false, hasTo
   async function snap(tag) {
     shotIdx++;
     const name = `${String(shotIdx).padStart(2, '0')}-${tag}.png`;
-    await page.screenshot({ path: join(outDir, name) });
+    await page.screenshot({ path: join(outDir, name), timeout: 180000 });
     const st = await readAccess();
     const summary = st.text.slice(0, 16).join(' | ');
     log.push(`${name}: ${summary}`);
